@@ -15,8 +15,6 @@ const guestHost: TwitterBuildHost = { t: key => key };
 
 const stubGuestApi = (respond: (url: URL) => unknown) => {
   const graphqlUrls: URL[] = [];
-  // Miniflare's cache rejects the guest token request's `cf` options, so skip the token cache.
-  vi.stubGlobal('caches', undefined);
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: RequestInfo | URL) => {
@@ -75,6 +73,47 @@ test('a rejected guest token is replaced and the request retried', async () => {
 
   expect(response.data?.tweetResult?.result).toEqual(fixture.data.tweetResult.result);
   expect(graphqlUrls).toHaveLength(3);
+});
+
+test('a guest token is cached, reused, and evicted once rejected', async () => {
+  await caches.default.delete('https://api.x.com/1.1/guest/activate.json');
+  const pending: Promise<unknown>[] = [];
+  const cachingHost: TwitterBuildHost = {
+    ...guestHost,
+    waitUntil: p => pending.push(Promise.resolve(p))
+  };
+  const lookup = async () => {
+    await fetchByRestId('20', cachingHost, false, undefined);
+    await Promise.all(pending.splice(0));
+  };
+  let activations = 0;
+  let rejectNext = false;
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = new URL(input instanceof Request ? input.url : input.toString());
+      if (url.pathname.endsWith('/guest/activate.json')) {
+        activations++;
+        return new Response(JSON.stringify({ guest_token: String(activations) }));
+      }
+      if (rejectNext) {
+        rejectNext = false;
+        return new Response(JSON.stringify({ errors: [{ code: 239 }] }), { status: 403 });
+      }
+      // A low remaining rate limit also evicts the token, so report plenty left.
+      return new Response(JSON.stringify(fixture), {
+        headers: { 'x-rate-limit-remaining': '100' }
+      });
+    })
+  );
+
+  await lookup();
+  await lookup();
+  expect(activations).toBe(1);
+
+  rejectNext = true;
+  await lookup();
+  expect(activations).toBe(2);
 });
 
 // Without the test harness's account proxy, the worker takes the guest API path.

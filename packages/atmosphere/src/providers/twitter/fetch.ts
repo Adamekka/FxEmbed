@@ -61,13 +61,12 @@ export const twitterFetch = async (
     body: ''
   } as RequestInit);
 
+  /* Only a Cache API key. The Cache API ignores `cf` (the TTL comes from the cached response's
+     cache-control header), and workerd now throws on match/put/delete when a request's `cf`
+     carries `cacheTtl`, so it must not have one. */
   const guestTokenRequestCacheDummy = new Request(`${env.apiRoot}/1.1/guest/activate.json`, {
-    method: 'GET',
-    cf: {
-      cacheEverything: true,
-      cacheTtl: env.guestTokenMaxAge
-    }
-  } as RequestInit);
+    method: 'GET'
+  });
 
   const cache =
     typeof caches !== 'undefined' ? (caches as unknown as { default: Cache }).default : null;
