@@ -176,6 +176,20 @@ function getRetweetedOriginalFromLegacy(
   return undefined;
 }
 
+/**
+ * The original post when `status` (already unwrapped from its `result` shell) is a repost; the
+ * processor shows that post instead of the repost.
+ */
+export const repostedOriginal = (status: GraphQLTwitterStatus): GraphQLTwitterStatus | undefined =>
+  getRetweetedOriginalFromLegacy(status.legacy ?? status.tweet?.legacy);
+
+/**
+ * Whether a processed media item is listed under `photos` rather than `videos`: a GIF turned into
+ * an image by transcoding carries no video formats, so it shows like a photo.
+ */
+export const isShownAsPhoto = (media: { type: string }) =>
+  media.type === 'photo' || (media.type === 'gif' && !('formats' in media));
+
 /** Retweet card with no embed we can unwrap (rare); infer from text / legacy id. */
 function isRetweetWithoutNestedOriginal(
   legacy: GraphQLTwitterStatus['legacy'] | undefined
@@ -348,8 +362,42 @@ const tweetUnavailableToTombstone = (
   }
 };
 
+/** A mosaic of a post's photos on this instance's mosaic domains, for posts with several photos. */
+export const buildTwitterMosaic = async (photos: APIPhoto[], id: string) => {
+  if (photos.length < 2) return null;
+  const env = getTwitterProviderEnv();
+  return handleMosaic(photos, id, DataProvider.Twitter, {
+    twitterLikeDomains: env.mosaicDomainList,
+    blueskyDomains: env.mosaicBskyDomainList
+  });
+};
+
+/**
+ * A post's embed card: a player for any video, link player or broadcast, else the large image card
+ * for the post's own photos (a link card's images don't count), else the card of a visible quote,
+ * else the plain card.
+ */
+export const selectTwitterEmbedCard = (
+  status: APITwitterStatus,
+  ownPhotoCount: number
+): APITwitterStatus['embed_card'] => {
+  const { media, quote } = status;
+  if ((media.videos?.length ?? 0) > 0 || media.external || media.broadcast) return 'player';
+  if (ownPhotoCount > 0) return 'summary_large_image';
+  if (quote && !isTombstone(quote)) return quote.embed_card;
+  return 'tweet';
+};
+
+/** The status's `quoted_*` GraphQL wrapper, if it quotes a post. */
+export const quoteGraphql = (status: GraphQLTwitterStatus) =>
+  /* ConversationTimeline uses quoted_tweet_results; TweetDetail uses quoted_status_result (both unwrap via status.result). */
+  status.quoted_status_result ??
+  status.tweet?.quoted_status_result ??
+  status.quoted_tweet_results ??
+  status.tweet?.quoted_tweet_results;
+
 /** Unwrap `quoted_*` GraphQL wrappers to an inner tweet node (or empty object). */
-const unwrapQuoteGraphql = (quote: unknown): unknown => {
+export const unwrapQuoteGraphql = (quote: unknown): unknown => {
   if (!quote || typeof quote !== 'object') return quote;
   let q: Record<string, unknown> = quote as Record<string, unknown>;
   if ('result' in q && q.result !== undefined) q = q.result as Record<string, unknown>;
@@ -383,7 +431,7 @@ export const buildAPITwitterStatus = async (
   mergeTweetShellIntoStatus(status);
 
   /* Retweet: use embedded original when present (`retweeted_status_result` or `retweeted_status_results`). */
-  const retweetOriginal = getRetweetedOriginalFromLegacy(status.legacy);
+  const retweetOriginal = repostedOriginal(status);
   if (typeof retweetOriginal !== 'undefined') {
     repostedBy = repostedByFromGraphQLUser(retweeterUserFromStatus(status));
     status = retweetOriginal;
@@ -503,6 +551,7 @@ export const buildAPITwitterStatus = async (
   apiStatus.likes = status.legacy.favorite_count;
   apiStatus.bookmarks = status.legacy.bookmark_count;
   apiStatus.quotes = status.legacy.quote_count;
+  // Set here to keep the field's place in the JSON; the card is chosen once all media is known.
   apiStatus.embed_card = 'tweet';
   apiStatus.created_at = status.legacy.created_at;
   apiStatus.created_timestamp = new Date(status.legacy.created_at).getTime() / 1000;
@@ -705,12 +754,7 @@ export const buildAPITwitterStatus = async (
 
   apiStatus.media = {};
 
-  /* ConversationTimeline uses quoted_tweet_results; TweetDetail uses quoted_status_result (both unwrap via status.result). */
-  const quote =
-    status.quoted_status_result ??
-    status.tweet?.quoted_status_result ??
-    status.quoted_tweet_results ??
-    status.tweet?.quoted_tweet_results;
+  const quote = quoteGraphql(status);
   if (quote) {
     const unwrapped = unwrapQuoteGraphql(quote) as Record<string, unknown>;
     const isEmptyUnwrapped =
@@ -764,11 +808,6 @@ export const buildAPITwitterStatus = async (
         apiStatus.quote = buildQuote as APITwitterStatus;
       }
     }
-
-    /* Only override the embed_card if it's a basic status, since media always takes precedence  */
-    if (apiStatus.embed_card === 'tweet' && apiStatus.quote && !isTombstone(apiStatus.quote)) {
-      apiStatus.embed_card = apiStatus.quote.embed_card;
-    }
   }
 
   const mediaList = Array.from(
@@ -788,17 +827,11 @@ export const buildAPITwitterStatus = async (
     const mediaObject = processMedia(host, media);
     if (mediaObject) {
       apiStatus.media.all = apiStatus.media?.all ?? [];
-      const shouldTranscodeGifs = host.shouldTranscodeGif?.() ?? false;
       apiStatus.media?.all?.push(mediaObject);
-      if (mediaObject.type === 'photo' || (mediaObject.type === 'gif' && shouldTranscodeGifs)) {
-        apiStatus.embed_card = 'summary_large_image';
+      if (isShownAsPhoto(mediaObject)) {
         apiStatus.media.photos = apiStatus.media?.photos ?? [];
         apiStatus.media.photos?.push(mediaObject as APIPhoto);
-      } else if (
-        mediaObject.type === 'video' ||
-        (mediaObject.type === 'gif' && !shouldTranscodeGifs)
-      ) {
-        apiStatus.embed_card = 'player';
+      } else if (mediaObject.type === 'video' || mediaObject.type === 'gif') {
         apiStatus.media.videos = apiStatus.media?.videos ?? [];
         apiStatus.media.videos?.push(mediaObject as APIVideo);
       } else {
@@ -806,6 +839,8 @@ export const buildAPITwitterStatus = async (
       }
     }
   });
+  // Counted before a link card's images join the photos.
+  const ownPhotoCount = apiStatus.media.photos?.length ?? 0;
 
   /* Grab color palette data */
   /*
@@ -815,16 +850,8 @@ export const buildAPITwitterStatus = async (
   */
 
   /* Handle photos and mosaic if available */
-  if (
-    (apiStatus?.media.photos?.length || 0) > 1 &&
-    !threadAuthor &&
-    getTwitterProviderEnv().mosaicDomainList.length > 0
-  ) {
-    const twEnv = getTwitterProviderEnv();
-    const mosaic = await handleMosaic(apiStatus.media?.photos || [], id, DataProvider.Twitter, {
-      twitterLikeDomains: twEnv.mosaicDomainList,
-      blueskyDomains: twEnv.mosaicBskyDomainList
-    });
+  if (!threadAuthor) {
+    const mosaic = await buildTwitterMosaic(apiStatus.media?.photos ?? [], id);
     if (typeof apiStatus.media !== 'undefined' && mosaic !== null) {
       apiStatus.media.mosaic = mosaic;
     }
@@ -843,7 +870,6 @@ export const buildAPITwitterStatus = async (
   if (status.card ?? status.tweet_card) {
     const card = await renderCard(host, status.card ?? status.tweet_card);
     if (card.external_media) {
-      apiStatus.embed_card = 'player';
       apiStatus.media.external = card.external_media;
       if (apiStatus.media.external?.url.match('https://www.youtube.com/embed/')) {
         /* Add YouTube thumbnail URL */
@@ -855,7 +881,6 @@ export const buildAPITwitterStatus = async (
     }
     if (card.broadcast && host.broadcastStreamApi) {
       apiStatus.media = apiStatus.media ?? { all: [] };
-      apiStatus.embed_card = 'player';
       apiStatus.media.broadcast = card.broadcast;
       apiStatus.media.videos = apiStatus.media?.videos ?? [];
       console.log('card.broadcast.thumbnail', JSON.stringify(card.broadcast.thumbnail));
@@ -892,12 +917,18 @@ export const buildAPITwitterStatus = async (
     if (card.media) {
       if (card.media.videos) {
         card.media.videos.forEach(video => {
-          const mediaObject = processMedia(host, video) as APIVideo;
+          const mediaObject = processMedia(host, video);
           if (mediaObject) {
             apiStatus.media.all = apiStatus.media?.all ?? [];
             apiStatus.media?.all?.push(mediaObject);
-            apiStatus.media.videos = apiStatus.media?.videos ?? [];
-            apiStatus.media.videos?.push(mediaObject);
+            // A video with no playable rendition comes back as its thumbnail.
+            if (isShownAsPhoto(mediaObject)) {
+              apiStatus.media.photos = apiStatus.media?.photos ?? [];
+              apiStatus.media.photos?.push(mediaObject as APIPhoto);
+            } else {
+              apiStatus.media.videos = apiStatus.media?.videos ?? [];
+              apiStatus.media.videos?.push(mediaObject as APIVideo);
+            }
           }
         });
       }
@@ -944,18 +975,10 @@ export const buildAPITwitterStatus = async (
         width: 1280,
         height: 720
       };
-
-      apiStatus.embed_card = 'player';
     }
   }
 
-  if (
-    apiStatus.media?.videos &&
-    apiStatus.media?.videos.length > 0 &&
-    apiStatus.embed_card !== 'player'
-  ) {
-    apiStatus.embed_card = 'player';
-  }
+  apiStatus.embed_card = selectTwitterEmbedCard(apiStatus, ownPhotoCount);
 
   if (language) {
     console.log('language override:', language);

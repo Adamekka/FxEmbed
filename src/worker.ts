@@ -71,7 +71,8 @@ setTwitterProviderEnv({
   videoBase: Constants.TWITTER_VIDEO_BASE,
   gifTranscodeDomainList: Constants.GIF_TRANSCODE_DOMAIN_LIST,
   oldEmbedDomains: Constants.OLD_EMBED_DOMAINS,
-  blueskyApiHostList: Constants.BLUESKY_API_HOST_LIST
+  blueskyApiHostList: Constants.BLUESKY_API_HOST_LIST,
+  relayApiRoot: Constants.TWITTER_RELAY_API_ROOT
 });
 
 setTwitterProxyRuntime({

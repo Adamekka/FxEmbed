@@ -18,7 +18,11 @@ import { shouldTranscodeGif } from '../helpers/giftranscode';
 import { normalizeLanguage } from '../helpers/language';
 import { constructTikTokVideo } from '@fxembed/atmosphere/providers/tiktok/conversation';
 import { constructInstagramPost } from '@fxembed/atmosphere/providers/instagram/post';
-import { renderArticleToHtml, DISCORD_ARTICLE_MAX_LENGTH } from '../helpers/article';
+import {
+  articleVideoUrl,
+  renderArticleToHtml,
+  DISCORD_ARTICLE_MAX_LENGTH
+} from '../helpers/article';
 import {
   facetUtf16RangeOnPlainText,
   normalizeUtf16EntityRange
@@ -53,7 +57,7 @@ const convertArticleMediaToAttachment = (
     media.media_info.__typename === 'ApiGif'
   ) {
     const video = media.media_info as TwitterApiVideo;
-    const videoUrl = video.video_info?.variants?.[0]?.url || video.media_url_https;
+    const videoUrl = articleVideoUrl(video);
     let sizeMultiplier = 1;
     const width = video.original_info.width;
     const height = video.original_info.height;

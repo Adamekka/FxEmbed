@@ -20,6 +20,8 @@ const pickDomain = (
     mosaicDomains = config.blueskyDomains;
   }
 
+  // An empty list setting arrives as [''], which would build `https:///…` URLs.
+  mosaicDomains = mosaicDomains.filter(domain => domain.trim() !== '');
   if (mosaicDomains.length === 0) {
     return null;
   }
@@ -61,6 +63,11 @@ export const handleMosaic = async (
       }
       return `m${Math.abs(h).toString(36)}`;
     });
+  }
+  /* A tile needs the image's id in the mosaic URL. A video thumbnail shown as a photo has none
+     (it isn't under `/media/`), so such a set gets no mosaic and keeps its separate images. */
+  if (mosaicMedia.some(media => media === '')) {
+    return null;
   }
   const baseUrl = `https://${selectedDomain}/`;
   let path = '';

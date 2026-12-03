@@ -435,17 +435,33 @@ export const TwitterApiVideoSchema = z.object({
       w: z.number()
     })
   }),
-  video_info: z.object({
-    aspect_ratio: z.tuple([z.number(), z.number()]),
-    duration_millis: z.number(),
-    variants: z.array(
+  /* Article videos carry their renditions directly as `variants`, other videos under
+     `video_info`; the renderers read either. */
+  video_info: z
+    .object({
+      aspect_ratio: z.tuple([z.number(), z.number()]),
+      duration_millis: z.number(),
+      // An HLS playlist has no bitrate; renditions are read under either name, as direct ones are.
+      variants: z.array(
+        z.object({
+          bitrate: z.number().optional(),
+          bit_rate: z.number().optional(),
+          content_type: z.string(),
+          url: z.string()
+        })
+      )
+    })
+    .optional(),
+  variants: z
+    .array(
       z.object({
-        bitrate: z.number(),
-        content_type: z.string(),
+        bit_rate: z.number().optional(),
+        bitrate: z.number().optional(),
+        content_type: z.string().optional(),
         url: z.string()
       })
     )
-  })
+    .optional()
 });
 
 const TwitterApiMediaSchema = z.object({
@@ -477,7 +493,9 @@ export const TwitterArticleSchema = z.object({
   id: z.string(),
   title: z.string(),
   preview_text: z.string(),
-  cover_media: TwitterApiMediaSchema,
+  /* An article can have no cover image. The processor then sends an empty object, which the relay
+     leaves out because it is not a media entry. */
+  cover_media: TwitterApiMediaSchema.optional(),
   content: TwitterArticleContentStateSchema,
   media_entities: z.array(TwitterApiMediaSchema)
 });

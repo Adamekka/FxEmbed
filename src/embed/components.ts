@@ -3,7 +3,7 @@ import i18next from 'i18next';
 import { Constants } from '../constants';
 import { DataProvider } from '../enum';
 import { Experiment, experimentCheck } from '../experiments';
-import { renderArticleToMarkdown } from '../helpers/article';
+import { bestArticleVideoMp4, renderArticleToMarkdown } from '../helpers/article';
 import { getBranding, type Branding } from '../helpers/branding';
 import { shouldTranscodeGif } from '../helpers/giftranscode';
 import {
@@ -198,18 +198,7 @@ const articleMediaItem = (media: TwitterApiMedia): MediaGalleryItem | null => {
     return isUsableMediaUrl(url) ? galleryItem(url) : null;
   }
   const video = media.media_info as TwitterApiVideo;
-  /* Article videos have variants directly on media_info, regular videos under video_info */
-  const variants =
-    ((media.media_info as Record<string, unknown>).variants as
-      { url: string; bit_rate?: number; bitrate?: number; content_type?: string }[] | undefined) ??
-    video.video_info?.variants;
-  const best = (variants ?? [])
-    .filter(variant => variant.url && !variant.url.includes('.m3u8'))
-    .sort(
-      (a, b) =>
-        ((b as { bit_rate?: number }).bit_rate ?? b.bitrate ?? 0) -
-        ((a as { bit_rate?: number }).bit_rate ?? a.bitrate ?? 0)
-    )[0];
+  const best = bestArticleVideoMp4(video);
   return isUsableMediaUrl(best?.url) ? galleryItem(best.url, video.ext_alt_text) : null;
 };
 

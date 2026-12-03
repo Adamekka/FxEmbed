@@ -19,6 +19,8 @@ export type TwitterProviderEnv = {
   gifTranscodeDomainList: string[];
   oldEmbedDomains: string[];
   blueskyApiHostList: string[];
+  /** Another FxEmbed host's `/2` API root for posts the guest API only tombstones, or `null` for none. */
+  relayApiRoot: string | null;
 };
 
 const defaultEnv: TwitterProviderEnv = {
@@ -35,7 +37,8 @@ const defaultEnv: TwitterProviderEnv = {
   videoBase: 'https://video.twimg.com',
   gifTranscodeDomainList: [],
   oldEmbedDomains: [],
-  blueskyApiHostList: []
+  blueskyApiHostList: [],
+  relayApiRoot: null
 };
 
 let env: TwitterProviderEnv = { ...defaultEnv };

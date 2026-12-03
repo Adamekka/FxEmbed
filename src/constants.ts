@@ -1,3 +1,5 @@
+import { parseTwitterRelayApiRoot } from './helpers/twitterRelayRoot';
+
 export const Constants = {
   /* Populated from process.env (.env under Bun/Node, or each key inlined by esbuild for Workers). */
   STANDARD_DOMAIN_LIST: (process.env.STANDARD_DOMAIN_LIST ?? '').split(','),
@@ -45,6 +47,11 @@ export const Constants = {
   PBS_PROXY_DOMAIN_LIST: (process.env.PBS_PROXY_DOMAIN_LIST ?? '').split(','),
   API_DOCS_URL: `https://github.com/FxEmbed/FxEmbed/wiki/API-Home`,
   TWITTER_ROOT: process.env.TWITTER_ROOT || 'https://x.com',
+  TWITTER_RELAY_API_ROOT: parseTwitterRelayApiRoot(
+    // Unset relays to FxTwitter; an empty value turns the relay off.
+    process.env.TWITTER_RELAY_API_ROOT ?? 'https://api.fxtwitter.com',
+    (process.env.API_HOST_LIST ?? '').split(',')
+  ),
   HORIZON_WEB_ROOT: 'https://app.fxtwitter.com',
   TWITTER_API_ROOT: 'https://api.x.com',
   TWITTER_VIDEO_BASE: 'https://video.twimg.com',

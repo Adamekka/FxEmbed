@@ -4,6 +4,39 @@ import { escapeMarkdown, escapeMarkdownUrl, markdownBlockquote } from './markdow
 
 const DISCORD_ARTICLE_MAX_LENGTH = 10000;
 
+/**
+ * An article video's renditions, as X lists them. Article videos carry them directly as `variants`,
+ * other videos under `video_info`; an empty direct list falls through to the other.
+ */
+const articleVideoRenditions = (video: TwitterApiVideo) => {
+  const variants: { url: string; bit_rate?: number; bitrate?: number }[] =
+    video.variants && video.variants.length > 0
+      ? video.variants
+      : (video.video_info?.variants ?? []);
+  /* Article renditions name it `bit_rate` and other videos `bitrate`, but X's article media isn't
+     validated on the way in, so both names are read in either list, as the renderers always did. */
+  return variants.map(variant => ({
+    url: variant.url,
+    bitrate: variant.bit_rate ?? variant.bitrate ?? 0
+  }));
+};
+
+/** An article video's MP4 renditions, leaving out HLS playlists, which the chat apps can't play. */
+const articleVideoMp4s = (video: TwitterApiVideo) =>
+  articleVideoRenditions(video).filter(
+    // X's article media isn't validated on the way in, so a rendition may lack its link.
+    rendition =>
+      typeof rendition.url === 'string' && rendition.url !== '' && !rendition.url.includes('.m3u8')
+  );
+
+/** An article video's highest-bitrate MP4 rendition. */
+export const bestArticleVideoMp4 = (video: TwitterApiVideo) =>
+  articleVideoMp4s(video).sort((a, b) => b.bitrate - a.bitrate)[0];
+
+/** The link to play an article video from: its best MP4, else its first rendition, else its image. */
+export const articleVideoUrl = (video: TwitterApiVideo) =>
+  (bestArticleVideoMp4(video) ?? articleVideoRenditions(video)[0])?.url || video.media_url_https;
+
 interface ArticleRenderOptions {
   maxLength?: number; // undefined = no limit (Telegram)
   fullRenderer?: boolean; // true for Telegram, false for Discord
@@ -326,15 +359,7 @@ const renderBlock = (
               mediaHtml = `<img src="${imgUrl}" alt="" />`;
             } else {
               const video = media.media_info as TwitterApiVideo;
-              // Article videos have variants directly on media_info, regular videos have them under video_info
-              const mediaInfoAny = media.media_info as Record<string, unknown>;
-              const variants =
-                (mediaInfoAny.variants as Array<{ url: string; bit_rate?: number }>) ||
-                video.video_info?.variants;
-              // Filter to MP4 variants only (exclude m3u8 playlists)
-              const mp4Variants = variants?.filter(
-                (v: { url: string }) => v.url && !v.url.includes('.m3u8')
-              );
+              const mp4Variants = articleVideoMp4s(video);
               // Build source elements for all variants (lowest to highest quality)
               // This allows Telegram to pick an appropriate quality under 20MB limit
               if (mp4Variants && mp4Variants.length > 0) {
@@ -344,7 +369,7 @@ const renderBlock = (
                 mediaHtml = `<video controls>${sources}</video>`;
               } else {
                 // Fallback to single source
-                const videoUrl = variants?.[0]?.url || video.media_url_https;
+                const videoUrl = articleVideoUrl(video);
                 mediaHtml = `<video src="${videoUrl}" controls></video>`;
               }
             }

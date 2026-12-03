@@ -1,4 +1,5 @@
 import { MiddlewareHandler } from 'hono';
+import { TWITTER_RELAY_HEADER } from '@fxembed/atmosphere/providers/twitter/relay';
 import { Constants } from './constants';
 import {} from 'hono';
 
@@ -8,6 +9,12 @@ export const cacheMiddleware = (): MiddlewareHandler => async (c, next) => {
   const userAgent = request.header('User-Agent') ?? '';
   // https://developers.cloudflare.com/workers/examples/cache-api/
   let cacheUrl = new URL(request.url);
+
+  /* A relay request is answered without relaying again, which can be a tombstone for a post other
+     viewers can see, so it must neither be served from nor stored in the shared cache. */
+  if (request.header(TWITTER_RELAY_HEADER) !== undefined) {
+    return await next();
+  }
 
   // Disable caching for Discord for now because of https://github.com/FxEmbed/FxEmbed/issues/2025
   if (userAgent.includes('Discordbot') || userAgent.includes('Firefox/92')) {

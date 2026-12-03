@@ -1,11 +1,17 @@
 import { getTwitterProviderEnv } from '../twitter-runtime.js';
-import { hasTwitterAccountProxy } from './accountProxy.js';
+import { hasTwitterAccountProxy, hasUsableTwitterAccounts } from './accountProxy.js';
 import { buildLanguageHeaders } from '../../helpers/language.js';
 import { isGraphQLTwitterStatus } from '../../helpers/graphql-twitter.js';
 import type { APIStatusTombstone, APITwitterStatus } from '../../types/api-schemas.js';
 import type { FetchResults } from '../../types/fetch-results.js';
 import { isTombstone, stripTombstones } from '../../helpers/tombstone.js';
-import { buildAPITwitterStatus, twitterTweetTombstoneFromGraphQL } from './processor.js';
+import {
+  buildAPITwitterStatus,
+  quoteGraphql,
+  repostedOriginal,
+  twitterTweetTombstoneFromGraphQL,
+  unwrapQuoteGraphql
+} from './processor.js';
 import type { TwitterBuildHost } from './build-host.js';
 import { InputFlags } from '../../types/input-flags.js';
 import type { SocialThread, SocialConversation } from '../../types/api-status.js';
@@ -20,6 +26,7 @@ import {
 import { graphqlRequest } from './graphql/request.js';
 import { graphQLOrchestrator } from './graphql/orchestrator.js';
 import { isTwitterNumericStatusId } from '../../helpers/snowflake.js';
+import { fetchRelayedTwitterThread, localizeRelayedMedia } from './relay.js';
 
 type TwitterTimelinePiece = GraphQLTwitterStatus | APIStatusTombstone;
 
@@ -309,6 +316,12 @@ export const fetchByRestId = async (
         }
         if (tweet?.__typename === 'TweetUnavailable') {
           console.log('generic tweet unavailable error');
+          return true;
+        }
+        /* X answers logged-out users with a tombstone for posts marked sensitive. Retrying with
+           another guest token gets the same answer, so it is final. */
+        if ((tweet as { __typename?: string } | undefined)?.__typename === 'TweetTombstone') {
+          console.log('status is a tombstone');
           return true;
         }
         // Final clause for checking if it's valid is if there's errors
@@ -829,8 +842,10 @@ const filterBucketStatuses = (tweets: GraphQLTwitterStatus[], original: GraphQLT
 const fetchSingleStatus = async (
   id: string,
   host: TwitterBuildHost,
-  processThread = false,
-  language?: string
+  processThread: boolean,
+  language: string | undefined,
+  /** From {@link hasUsableTwitterAccounts}, resolved once by the caller for the whole lookup. */
+  hasAccounts: boolean
 ): Promise<
   | {
       kind: 'response';
@@ -853,10 +868,9 @@ const fetchSingleStatus = async (
     }
   })();
 
-  const hasElongator = hasTwitterAccountProxy({
-    TwitterProxy: host.twitterProxy,
-    CREDENTIAL_KEY: host.credentialKey
-  });
+  /* A credential bundle without X accounts answers through the guest API, so it takes the guest
+     lookup, including the relay for posts the guest API only tombstones. */
+  const hasElongator = hasAccounts;
 
   const langHeaders = buildLanguageHeaders(language);
 
@@ -866,7 +880,9 @@ const fetchSingleStatus = async (
        response. Anything without `data` (no response after retries, or errors only, such as a
        rate limit) means X failed to answer, not that the post is missing. */
     try {
-      const response = await fetchByRestId(id, host, undefined, language);
+      /* Explicitly the guest path: `fetchByRestId`'s default counts any credential bundle, even one
+         without X accounts, and would skip confirming a guest miss past X's edge cache. */
+      const response = await fetchByRestId(id, host, false, language);
       return response?.data
         ? { kind: 'response', response: response }
         : { kind: 'failed', code: 500 };
@@ -974,8 +990,11 @@ export const constructTwitterThread = async (
     return { status: null, thread: null, author: null, code: 404 };
   }
 
+  // Resolved once so the lookup, the relay decision and the thread fallback agree.
+  const hasAccounts = await hasUsableTwitterAccounts(host);
+
   // Fetch status using orchestrator with appropriate method prioritization
-  const fetched = await fetchSingleStatus(id, host, processThread, language);
+  const fetched = await fetchSingleStatus(id, host, processThread, language, hasAccounts);
   if (fetched.kind === 'failed') {
     writeDataPoint(host, language, null, String(fetched.code));
     return { status: null, thread: null, author: null, code: fetched.code };
@@ -1015,6 +1034,80 @@ export const constructTwitterThread = async (
     if (!result) {
       writeDataPoint(host, language, null, '404');
       return { status: null, thread: null, author: null, code: 404 };
+    }
+
+    /* Logged out, X shows posts marked sensitive either as a tombstone without text (deleted or
+       suspended posts carry an explanation) or as `NsfwLoggedOut`, whether it's the post itself or
+       the post it quotes. A relay host with accounts can still see them, so ask it for the whole
+       post before falling back to what the guest API returned. The relay answers in the v2 shape,
+       so legacy API requests keep the guest answer, and a request that is itself a relay is not
+       relayed again. */
+    const { relayApiRoot, friendlyUserAgent } = getTwitterProviderEnv();
+    const isHiddenFromGuests = (node: unknown) => {
+      const hidden = node as (TweetTombstone | TweetStub) | null | undefined;
+      return (
+        (hidden?.__typename === 'TweetTombstone' &&
+          !(hidden as TweetTombstone).tombstone?.text?.text &&
+          !(hidden as TweetTombstone).tombstone?.richText?.text) ||
+        (hidden?.__typename === 'TweetUnavailable' &&
+          (hidden as TweetStub).reason === 'NsfwLoggedOut')
+      );
+    };
+    /* For a repost, the processor shows the original post, and so does the relay, under the
+       original's id. A hidden original has no id of its own, but the repost names it (on its
+       plural wrapper or in its legacy fields). */
+    const original = repostedOriginal(result);
+    const shown = original ?? result;
+    const repostLegacy = result.legacy ?? result.tweet?.legacy;
+    const shownId =
+      original === undefined
+        ? id
+        : (original.rest_id ??
+          original.legacy?.id_str ??
+          repostLegacy?.retweeted_status_results?.rest_id ??
+          repostLegacy?.retweeted_status_id_str);
+    const isPostHidden = isHiddenFromGuests(shown);
+    const isQuoteHidden = isHiddenFromGuests(unwrapQuoteGraphql(quoteGraphql(shown)));
+    /* When only the quote was hidden, the guest answer already has the post; the relay's is only
+       better if it actually shows that same quote. X names the quoted post in the legacy fields (a
+       hidden quote's own node has no id), and a quote that can't be matched isn't taken, so the
+       relay isn't asked for one. A relayed post's id is always numeric, so nothing else can match. */
+    const namedQuoteId = (shown.legacy ?? shown.tweet?.legacy)?.quoted_status_id_str;
+    const hiddenQuoteId = /^\d+$/.test(namedQuoteId ?? '') ? namedQuoteId : undefined;
+    if (
+      relayApiRoot !== null &&
+      shownId !== undefined &&
+      !legacyAPI &&
+      host.request?.isRelayRequest !== true &&
+      (isPostHidden || (isQuoteHidden && hiddenQuoteId !== undefined)) &&
+      !hasAccounts
+    ) {
+      try {
+        const relayed = await fetchRelayedTwitterThread(
+          relayApiRoot,
+          friendlyUserAgent,
+          id,
+          shownId,
+          processThread,
+          language
+        );
+        // The relay only answers with a found post, which is an X post here.
+        const relayedStatus = relayed?.status as APITwitterStatus | undefined;
+        const relayedQuote = relayedStatus?.quote;
+        const showsWhatWasHidden =
+          isPostHidden ||
+          (relayedQuote !== undefined &&
+            !isTombstone(relayedQuote) &&
+            relayedQuote.id === hiddenQuoteId);
+        if (relayed !== null && relayedStatus && showsWhatWasHidden) {
+          const localized = await localizeRelayedMedia(relayed, host);
+          writeDataPoint(host, language, relayedStatus.possibly_sensitive, '200');
+          return localized;
+        }
+      } catch (error) {
+        // A relayed payload the renderers' media handling can't use; keep the guest answer.
+        console.error(`Relayed post ${id} could not be used`, error);
+      }
     }
 
     const buildStatus = await buildAPITwitterStatus(
@@ -1060,12 +1153,7 @@ export const constructTwitterThread = async (
       writeDataPoint(host, language, status.possibly_sensitive, '200');
       return { status: status, thread: null, author: status.author, code: 200 };
     } // If we need thread but have TweetResultByRestId response, try TweetDetail
-    else if (
-      hasTwitterAccountProxy({
-        TwitterProxy: host.twitterProxy,
-        CREDENTIAL_KEY: host.credentialKey
-      })
-    ) {
+    else if (hasAccounts) {
       console.log('Need thread data, trying TweetDetail...');
       if (host.tweetDetailApi) {
         const threadResponse = await fetchTweetDetail(host, id, null, undefined, language);
@@ -1429,7 +1517,13 @@ export const constructTwitterConversation = async (
 
   /* Reply pages (a cursor is set) only carry the next replies, not the focal tweet */
   if (fromChain === null && cursor) {
-    const fetched = await fetchSingleStatus(id, host, false, language);
+    const fetched = await fetchSingleStatus(
+      id,
+      host,
+      false,
+      language,
+      await hasUsableTwitterAccounts(host)
+    );
     const focal = fetched.kind === 'response' ? getResultFromResponse(fetched.response) : null;
     if (isGraphQLTwitterStatus(focal)) {
       fromChain = focal;

@@ -18,7 +18,7 @@ import {
   formatTextMarkdown,
   formatTextMarkdownWithin
 } from '../src/helpers/markdown';
-import { renderArticleToMarkdown } from '../src/helpers/article';
+import { bestArticleVideoMp4, renderArticleToMarkdown } from '../src/helpers/article';
 import { DataProvider } from '../src/enum';
 import type { APIStatus } from '../src/types/apiStatus';
 
@@ -318,6 +318,51 @@ describe('article markdown', () => {
       );
     expect(render(4000).markdown).toContain('[@user0](https://x.com/user0)');
     expect(render(500)).toMatchObject({ markdown: text, wasTruncated: false });
+  });
+});
+
+describe('article video renditions', () => {
+  test('the best one is the highest-bitrate MP4 with a link, under either bitrate name', () => {
+    const video = {
+      variants: [
+        { content_type: 'application/x-mpegURL', url: 'https://video.twimg.com/pl/a.m3u8' },
+        { bit_rate: 5_000_000, content_type: 'video/mp4' },
+        { bit_rate: 300_000, content_type: 'video/mp4', url: 'https://video.twimg.com/low.mp4' },
+        { bitrate: 2_000_000, content_type: 'video/mp4', url: 'https://video.twimg.com/high.mp4' }
+      ]
+    };
+
+    expect(bestArticleVideoMp4(video as never)?.url).toBe('https://video.twimg.com/high.mp4');
+  });
+
+  test('nested renditions are compared under either bitrate name', () => {
+    const video = {
+      video_info: {
+        variants: [
+          { bitrate: 300_000, content_type: 'video/mp4', url: 'https://video.twimg.com/low.mp4' },
+          {
+            bit_rate: 2_000_000,
+            content_type: 'video/mp4',
+            url: 'https://video.twimg.com/high.mp4'
+          }
+        ]
+      }
+    };
+
+    expect(bestArticleVideoMp4(video as never)?.url).toBe('https://video.twimg.com/high.mp4');
+  });
+
+  test('an empty direct list falls through to the nested renditions', () => {
+    const video = {
+      variants: [],
+      video_info: {
+        variants: [
+          { bitrate: 832_000, content_type: 'video/mp4', url: 'https://video.twimg.com/a.mp4' }
+        ]
+      }
+    };
+
+    expect(bestArticleVideoMp4(video as never)?.url).toBe('https://video.twimg.com/a.mp4');
   });
 });
 

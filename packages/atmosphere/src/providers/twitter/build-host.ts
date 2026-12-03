@@ -30,7 +30,13 @@ export type TwitterBuildHost = {
   analyticsEngine?: { writeDataPoint: (data: unknown) => void };
   waitUntil?: (p: Promise<unknown> | unknown) => void;
   exceptionWebhookUrl?: string;
-  request?: { url: string; userAgent?: string; cf?: unknown };
+  request?: {
+    url: string;
+    userAgent?: string;
+    cf?: unknown;
+    /** Sent by another FxEmbed host's relay (see `TWITTER_RELAY_HEADER`). */
+    isRelayRequest: boolean;
+  };
   /**
    * Gif transcode gating (worker uses experiments + host lists; same as former `shouldTranscodeGif(c)`).
    */

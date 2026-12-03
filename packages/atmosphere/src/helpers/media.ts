@@ -90,6 +90,9 @@ export const processMedia = (
 
     const bestFormat = formats
       .filter(format => {
+        /* Telegram doesn't play an HLS playlist inline. Without this, the playlist (listed with no
+           bitrate) would be picked whenever every MP4 is over Telegram's size limit. */
+        if (userAgent.includes('TelegramBot') && format.container === 'm3u8') return false;
         if (userAgent.includes('TelegramBot') && format.bitrate) {
           const bitrate = format.bitrate || 0;
           const length = (media.video_info?.duration_millis || 0) / 1000;
@@ -103,7 +106,26 @@ export const processMedia = (
         }
         return !format.url.includes('hevc');
       })
-      .reduce?.((a, b) => ((a.bitrate ?? 0) > (b.bitrate ?? 0) ? a : b));
+      /* Seeded, since no format may be left (a video too large for Telegram in every format), and
+         reduce without a seed throws on an empty list. */
+      .reduce<APIVideoFormat | undefined>(
+        (a, b) => (a !== undefined && (a.bitrate ?? 0) > (b.bitrate ?? 0) ? a : b),
+        undefined
+      );
+
+    /* No rendition is playable here (each is too large for Telegram, or none is listed), so a
+       player would have nothing to play, nor a GIF anything to transcode. The thumbnail shows as a
+       photo instead. */
+    if (bestFormat === undefined) {
+      return {
+        type: 'photo',
+        id: media.id_str,
+        url: formatImageUrl(media.media_url_https, 'orig'),
+        width: media.original_info?.width,
+        height: media.original_info?.height,
+        altText: media.ext_alt_text
+      };
+    }
 
     if (media.type === 'animated_gif' && shouldTranscodeGifs) {
       let extension = '.gif';
@@ -125,7 +147,7 @@ export const processMedia = (
         width: media.original_info?.width,
         height: media.original_info?.height,
         transcode_url:
-          bestFormat?.url && transcodeBase
+          bestFormat.url && transcodeBase
             ? bestFormat.url.replace(env.videoBase, transcodeBase).replace('.mp4', extension)
             : undefined,
         altText: media.ext_alt_text
@@ -133,15 +155,15 @@ export const processMedia = (
     }
 
     let content_type = 'video/mp4';
-    if (bestFormat?.container === 'webm') {
+    if (bestFormat.container === 'webm') {
       content_type = 'video/webm';
-    } else if (bestFormat?.container === 'm3u8') {
+    } else if (bestFormat.container === 'm3u8') {
       content_type = 'application/x-mpegURL';
     }
 
     return {
       id: media.id_str,
-      url: bestFormat?.url || '',
+      url: bestFormat.url,
       thumbnail_url: media.media_url_https,
       duration: (media.video_info?.duration_millis || 0) / 1000,
       width: media.original_info?.width,

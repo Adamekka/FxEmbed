@@ -997,15 +997,23 @@ type TwitterApiVideo = {
       w: number;
     };
   };
-  video_info: {
+  // Article videos carry their renditions directly as `variants`, other videos under `video_info`.
+  video_info?: {
     aspect_ratio: [number, number];
     duration_millis: number;
     variants: {
-      bitrate: number;
+      bitrate?: number;
+      bit_rate?: number;
       content_type: string;
       url: string;
     }[];
   };
+  variants?: {
+    bit_rate?: number;
+    bitrate?: number;
+    content_type?: string;
+    url: string;
+  }[];
 };
 
 type TwitterArticleContentState = {

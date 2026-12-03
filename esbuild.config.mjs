@@ -72,6 +72,12 @@ for (let envVar of envVariables) {
 }
 
 defines['process.env.RELEASE_NAME'] = JSON.stringify(releaseName);
+/* Inlined as `undefined` when unset rather than '', since unset takes the code's default relay and
+   an empty value turns the relay off. */
+defines['process.env.TWITTER_RELAY_API_ROOT'] =
+  process.env.TWITTER_RELAY_API_ROOT === undefined
+    ? 'undefined'
+    : JSON.stringify(process.env.TWITTER_RELAY_API_ROOT);
 
 try {
   const raw = fs.readFileSync('credentials.enc.json', 'utf-8');

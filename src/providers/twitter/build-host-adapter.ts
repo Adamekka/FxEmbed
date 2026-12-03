@@ -1,5 +1,6 @@
 import type { TwitterBuildHost } from '@fxembed/atmosphere/providers/twitter/build-host';
 import { isParamTruthy } from '@fxembed/atmosphere/helpers';
+import { TWITTER_RELAY_HEADER } from '@fxembed/atmosphere/providers/twitter/relay';
 import type { Context } from 'hono';
 import i18next from 'i18next';
 import { experimentCheck, Experiment } from '../../experiments';
@@ -20,7 +21,8 @@ export function twitterBuildHostFromContext(c: Context): TwitterBuildHost {
     request: {
       url: c.req.url,
       cf: c.req.raw?.cf,
-      userAgent: c.req.header('User-Agent') ?? undefined
+      userAgent: c.req.header('User-Agent') ?? undefined,
+      isRelayRequest: c.req.header(TWITTER_RELAY_HEADER) !== undefined
     },
     t: (key, options) => i18next.t(key, options as Record<string, unknown>),
     translatePolyglot: (status, lang) => translateStatus(status as never, lang, c),

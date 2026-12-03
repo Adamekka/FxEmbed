@@ -29,6 +29,7 @@ export const WORKER_TEST_PROCESS_ENV = {
   TWITTER_ROOT: 'https://x.com',
   INSTAGRAM_ROOT: 'https://www.instagram.com',
   INSTAGRAM_API_ROOT: 'https://i.instagram.com',
+  TWITTER_RELAY_API_ROOT: '',
   ENCRYPTED_CREDENTIALS: '',
   CREDENTIALS_IV: ''
 } as const satisfies Record<string, string>;

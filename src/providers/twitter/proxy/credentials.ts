@@ -71,7 +71,10 @@ export async function initCredentials(credentialKey: string | undefined): Promis
         console.log(`Successfully decrypted credentials (${text.length} bytes)`);
         credentialStore = JSON.parse(text) as CredentialStore;
       } catch (err) {
-        initOnce = null;
+        /* The key and the bundle don't change while the worker runs, so decrypting fails the same
+           way every time. The failure is kept, and reported here once, instead of being retried on
+           every request. */
+        console.error('CREDENTIAL_KEY does not decrypt the credential bundle', err);
         throw err;
       }
     })();

@@ -2,8 +2,8 @@ import { generateUserAgent } from '../../helpers/user-agent.js';
 import { generateSnowflake } from '../../helpers/snowflake.js';
 import { withTimeout } from '../../helpers/with-timeout.js';
 import { detokenize } from '../../helpers/detokenize.js';
-import { hasTwitterAccountProxy } from './accountProxy.js';
-import { getTwitterProviderEnv, getTwitterProxyRuntime } from '../twitter-runtime.js';
+import { hasUsableTwitterAccounts } from './accountProxy.js';
+import { getTwitterProviderEnv } from '../twitter-runtime.js';
 import { proxyTwitterRequest } from './proxy/handler.js';
 import type { TwitterBuildHost } from './build-host.js';
 
@@ -19,25 +19,16 @@ interface TwitterFetchOptions {
   elongatorRequired?: boolean;
 }
 
-type TwitterAccountProxyEnv = {
-  TwitterProxy?: { fetch: typeof fetch };
-  CREDENTIAL_KEY?: string;
-};
-
-function accountProxyEnvFromHost(host: TwitterBuildHost): TwitterAccountProxyEnv {
-  return {
-    TwitterProxy: host.twitterProxy,
-    CREDENTIAL_KEY: host.credentialKey
-  };
-}
-
 export const twitterFetch = async (
   host: TwitterBuildHost,
   options: TwitterFetchOptions
 ): Promise<unknown> => {
   const env = getTwitterProviderEnv();
   const { url, method, headers: _headers, body, validateFunction, elongatorRequired } = options;
-  let useElongator = options.useElongator ?? hasTwitterAccountProxy(accountProxyEnvFromHost(host));
+  /* A credential bundle counts only when it holds X accounts; with none, requests must take the
+     guest path, which activates a guest token, rather than the account path. */
+  const hasAccounts = await hasUsableTwitterAccounts(host);
+  let useElongator = options.useElongator ?? hasAccounts;
   let apiAttempts = 0;
   let newTokenGenerated = false;
   let wasAccountProxyDisabled = false;
@@ -169,10 +160,8 @@ export const twitterFetch = async (
         const performanceStart = performance.now();
         const headers2 = { ...headers };
         headers2['x-twitter-auth-type'] = 'OAuth2Session';
-        const rt = getTwitterProxyRuntime();
-        await rt.initCredentials(host.credentialKey);
         let usedInProcessAccountProxy = false;
-        if (rt.hasDecryptedCredentials()) {
+        if (await hasUsableTwitterAccounts(host)) {
           usedInProcessAccountProxy = true;
           apiRequest = await withTimeout((signal: AbortSignal) =>
             proxyTwitterRequest(
@@ -262,7 +251,7 @@ export const twitterFetch = async (
     if (
       !wasAccountProxyDisabled &&
       !useElongator &&
-      hasTwitterAccountProxy(accountProxyEnvFromHost(host)) &&
+      hasAccounts &&
       (response as TweetResultByRestIdResponse)?.data?.tweetResult?.result?.reason ===
         'NsfwLoggedOut'
     ) {
