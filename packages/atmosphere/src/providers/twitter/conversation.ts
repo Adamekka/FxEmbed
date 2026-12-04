@@ -1,6 +1,6 @@
 import { getTwitterProviderEnv } from '../twitter-runtime.js';
 import { hasTwitterAccountProxy, hasUsableTwitterAccounts } from './accountProxy.js';
-import { buildLanguageHeaders } from '../../helpers/language.js';
+import { buildLanguageHeaders, shouldTranslatePost } from '../../helpers/language.js';
 import { isGraphQLTwitterStatus } from '../../helpers/graphql-twitter.js';
 import type { APIStatusTombstone, APITwitterStatus } from '../../types/api-schemas.js';
 import type { FetchResults } from '../../types/fetch-results.js';
@@ -9,6 +9,7 @@ import {
   buildAPITwitterStatus,
   quoteGraphql,
   repostedOriginal,
+  translateWithWorkersAI,
   twitterTweetTombstoneFromGraphQL,
   unwrapQuoteGraphql
 } from './processor.js';
@@ -416,10 +417,12 @@ const enrichArticleWithFullContent = async (
     return status;
   }
 
+  /* Only the article is kept from this build, and articles aren't translated, so translating here
+     would only spend a translator call */
   const rebuilt = await buildAPITwitterStatus(
     host,
     raw,
-    language,
+    undefined,
     null,
     legacyAPI,
     manualTranslationFallback
@@ -1120,8 +1123,8 @@ export const constructTwitterThread = async (
               }
             }
           }
-          /* When only the quote was hidden, the post itself is visible here, so its translation
-             comes from X like any other post's */
+          /* When only the quote was hidden, the post itself is visible here, so it translates like
+             any other post */
           if (host.automaticTranslation && language !== undefined && !isPostHidden) {
             const local = await buildAPITwitterStatus(
               host,
@@ -1140,6 +1143,48 @@ export const constructTwitterThread = async (
             if (translation !== undefined && localized.status && !isTombstone(localized.status)) {
               (localized.status as APITwitterStatus).translation = translation;
             }
+          }
+          /* What the relay recovered never reached X here, and the relay wasn't asked to translate,
+             so Workers AI, the one automatic translator left, translates it */
+          if (
+            host.automaticTranslation &&
+            language !== undefined &&
+            localized.status &&
+            !isTombstone(localized.status)
+          ) {
+            const focal = localized.status as APITwitterStatus;
+            const recovered = [
+              ...(isPostHidden ? [focal] : []),
+              ...(focal.quote && !isTombstone(focal.quote) ? [focal.quote as APITwitterStatus] : [])
+            ];
+            await Promise.all(
+              recovered
+                .filter(
+                  post =>
+                    post.translation === undefined &&
+                    shouldTranslatePost({
+                      sourceLanguage: post.lang ?? null,
+                      text: post.text,
+                      targetLanguage: language,
+                      detectsLanguage: false
+                    })
+                )
+                .map(async post => {
+                  /* A failed translation leaves the post untranslated rather than losing what the
+                     relay recovered to the catch below */
+                  try {
+                    // The relayed text is already tidied, so the translation only needs trimming
+                    const translation = await translateWithWorkersAI(host, post, language, text =>
+                      text.trim()
+                    );
+                    if (translation !== null) {
+                      post.translation = translation;
+                    }
+                  } catch (error) {
+                    console.error(`Relayed post ${post.id} could not be translated`, error);
+                  }
+                })
+            );
           }
           writeDataPoint(host, language, relayedStatus.possibly_sensitive, '200');
           return localized;

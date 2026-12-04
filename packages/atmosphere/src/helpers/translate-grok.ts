@@ -31,7 +31,10 @@ export const translateStatusGrok = async (
     }),
     headers: {
       'Content-Type': 'application/json'
-    }
+    },
+    /* X answers guests with an empty 401, which the guest path would treat as a broken guest token
+       and replace, so a failing account proxy must not fall back to it */
+    elongatorRequired: true
   });
   console.log('Grok translation response:', response);
   const text = (response as GrokTranslation | null)?.result?.text;

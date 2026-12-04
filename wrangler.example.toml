@@ -9,6 +9,14 @@ analytics_engine_datasets = [
   { binding = "AnalyticsEngine" }
 ]
 
+# Uncomment for Workers AI translations, used when X has no translation for a post. Embeds of
+# non-English X posts then translate with it automatically. The daily free allowance covers a few
+# thousand short posts; past it, the Workers Free plan stops translating until the next day, and
+# the Workers Paid plan bills the extra use. Workers AI always runs on Cloudflare, so `wrangler dev`
+# needs a Cloudflare login with this enabled.
+# [ai]
+# binding = "AI"
+
 # Use .env to configure environment variables, not wrangler.toml
 # except CREDENTIAL_KEY and EXCEPTION_DISCORD_WEBHOOK, which should be set using `wrangler secret put CREDENTIAL_KEY`
 

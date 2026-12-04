@@ -13,7 +13,8 @@ export type TwitterBuildHost = {
   credentialKey?: string;
   aiEnabled?: boolean;
   /** The target language came from the embed, not the user: translate only the focal post and its
-      quote, only with X's own translations (inline and Grok), and don't ask a relay to translate. */
+      quote, with X's own translations or Workers AI but never Polyglot, and don't ask a relay to
+      translate. */
   automaticTranslation: boolean;
   t: (key: string, options?: { lng?: string; [k: string]: unknown }) => string;
   translatePolyglot?: (

@@ -236,9 +236,10 @@ test('A non-English quote keeps its original in the classic embed', async () => 
   expect(description).toMatch(/ツイッターを始めたばかり/);
 });
 
-test('Workers AI only translates when the link asks for a language', async () => {
+test('Workers AI translates automatically and for a requested language', async () => {
   const run = vi.fn(async () => ({
-    response: 'Gerade erst mit Twitter angefangen',
+    // Workers AI answers Gemma requests with an OpenAI-style chat completion
+    choices: [{ message: { role: 'assistant', content: 'Gerade erst mit Twitter angefangen' } }],
     usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 }
   }));
   /* Grok has nothing, so Workers AI is the only translator left */
@@ -259,10 +260,21 @@ test('Workers AI only translates when the link asks for a language', async () =>
       env
     );
 
-  await request('https://o.fxtwitter.com/jack/status/21');
-  expect(run).not.toHaveBeenCalled();
+  const automatic = await (await request('https://o.fxtwitter.com/jack/status/21')).text();
+  expect(run).toHaveBeenCalledOnce();
+  expect(ogDescription(automatic)).toMatch(/Translated from Japanese/);
+  expect(run.mock.calls[0]).toEqual([
+    '@cf/google/gemma-4-26b-a4b-it',
+    expect.objectContaining({ chat_template_kwargs: { enable_thinking: false } })
+  ]);
+  const prompt = JSON.stringify(run.mock.calls[0]);
+  expect(prompt).toMatch(/source language is [^.]*\bja\b/);
+  expect(prompt).toMatch(/target language is [^.]*\ben\b/);
+
+  await request('https://o.fxtwitter.com/jack/status/21/original');
+  expect(run).toHaveBeenCalledOnce();
 
   const html = await (await request('https://o.fxtwitter.com/jack/status/21/de')).text();
-  expect(run).toHaveBeenCalledOnce();
+  expect(run).toHaveBeenCalledTimes(2);
   expect(ogDescription(html)).toMatch(/Gerade erst mit Twitter angefangen/);
 });

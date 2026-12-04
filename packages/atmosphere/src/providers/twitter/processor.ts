@@ -19,6 +19,7 @@ import type {
 import type { FetchResults } from '../../types/fetch-results.js';
 import { isTombstone, tombstoneMessageForReason } from '../../helpers/tombstone.js';
 import { translateStatusGrok } from '../../helpers/translate-grok.js';
+import { hasUsableTwitterAccounts } from './accountProxy.js';
 import {
   normalizeLanguage,
   isTranslatableLanguageCode,
@@ -406,6 +407,32 @@ export const unwrapQuoteGraphql = (quote: unknown): unknown => {
     q = q.tweet as Record<string, unknown>;
   }
   return q;
+};
+
+/** Workers AI's translation of a built post, or null when Workers AI is off or has nothing.
+    `clean` tidies the model's text the way the post's own text was tidied. */
+export const translateWithWorkersAI = async (
+  host: TwitterBuildHost,
+  apiStatus: APITwitterStatus,
+  language: string,
+  clean: (text: string) => string
+): Promise<APITwitterStatus['translation'] | null> => {
+  if (!host.aiEnabled || !host.translateAI) {
+    return null;
+  }
+  console.log('Falling back to LLM translation');
+  const translateAPI = await host.translateAI(apiStatus, language);
+  const aiText = clean(translateAPI?.translated_text || '');
+  if (translateAPI === null || !aiText.trim()) {
+    return null;
+  }
+  return {
+    text: aiText,
+    source_lang: apiStatus.lang ?? 'en',
+    target_lang: normalizeLanguage(language),
+    source_lang_en: host.t(`language_${apiStatus.lang ?? 'en'}`, { lng: 'en' }),
+    provider: 'llm'
+  };
 };
 
 export const buildAPITwitterStatus = async (
@@ -1045,7 +1072,9 @@ export const buildAPITwitterStatus = async (
     }
     if (manualTranslationFallback) {
       try {
-        if (!didTranslate) {
+        /* X answers Grok translation requests from guests with an empty 401, which the guest
+           path would treat as a broken guest token and replace, so only accounts ask */
+        if (!didTranslate && (await hasUsableTwitterAccounts(host))) {
           const translateGrok = await translateStatusGrok(apiStatus, language, host);
           console.log('Grok translation response:', JSON.stringify(translateGrok));
           const grokText =
@@ -1065,7 +1094,9 @@ export const buildAPITwitterStatus = async (
         console.error('Error translating status with Grok:', error);
       }
 
-      /* Polyglot can fall back to paid providers, so automatic translations stay on X's own */
+      /* Polyglot can fall back to paid providers, so automatic translations skip it. Workers AI
+         stays: its free daily allowance is what a guest-only instance, which X gives no
+         translations, translates with. */
       if (
         getTwitterProviderEnv().polyglotDomainList.length > 0 &&
         !host.automaticTranslation &&
@@ -1092,18 +1123,15 @@ export const buildAPITwitterStatus = async (
           didTranslate = true;
         }
       }
-      if (host.aiEnabled && !host.automaticTranslation && !didTranslate) {
-        console.log('Falling back to LLM translation');
-        const translateAPI = await host.translateAI?.(apiStatus, language);
-        const aiText = cleanTranslation(translateAPI?.translated_text || '');
-        if (translateAPI !== null && aiText.trim()) {
-          apiStatus.translation = {
-            text: aiText,
-            source_lang: apiStatus.lang ?? 'en',
-            target_lang: normalizedTarget,
-            source_lang_en: host.t(`language_${apiStatus.lang ?? 'en'}`, { lng: 'en' }),
-            provider: 'llm'
-          };
+      if (!didTranslate) {
+        const translation = await translateWithWorkersAI(
+          host,
+          apiStatus,
+          language,
+          cleanTranslation
+        );
+        if (translation !== null) {
+          apiStatus.translation = translation;
           didTranslate = true;
         }
       }

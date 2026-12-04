@@ -139,8 +139,19 @@ test('a guest token is cached, reused, and evicted once rejected', async () => {
 });
 
 // Without the test harness's account proxy, the worker takes the guest API path.
-const requestWithoutAccountProxy = (url: string) =>
-  app.request(new Request(url, { method: 'GET', headers: botHeaders }), undefined, {});
+const requestWithoutAccountProxy = (url: string, env: object = {}) =>
+  app.request(new Request(url, { method: 'GET', headers: botHeaders }), undefined, env);
+
+/* X gives guests no translations, so a guest instance translates with Workers AI */
+const workersAI = {
+  AI: {
+    run: async () => ({
+      // Workers AI answers Gemma requests with an OpenAI-style chat completion
+      choices: [{ message: { role: 'assistant', content: 'Just started using Twitter' } }],
+      usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 }
+    })
+  }
+};
 
 test('a guest API failure embeds as an API error', async () => {
   stubGuestApi(() => ({ errors: [{ code: 88, message: 'Rate limit exceeded' }] }));
@@ -1689,16 +1700,15 @@ test('a visible post keeps its automatic translation when the relay recovers its
           ...relayedThread,
           status: { ...relayedThread.status, text: 'ツイッターを始めたばかり', lang: 'ja', quote }
         }
-      : url.pathname.endsWith('/2/grok/translation.json')
-        ? { result: { content_type: 'POST', text: 'Just started using Twitter', entities: {} } }
-        : guestPost
+      : guestPost
   );
 
   const html = await (
-    await requestWithoutAccountProxy('https://o.fxtwitter.com/jack/status/20')
+    await requestWithoutAccountProxy('https://o.fxtwitter.com/jack/status/20', workersAI)
   ).text();
 
   expect(urls.find(url => url.hostname === 'relay.test')?.searchParams.get('lang')).toBeNull();
+  expect(urls.some(url => url.pathname.endsWith('/2/grok/translation.json'))).toBe(false);
   expect(html).toContain('the hidden quote');
   expect(html).toContain('Just started using Twitter');
 });
@@ -1805,13 +1815,11 @@ test('a Discord player fallback keeps the quote the relay recovered on the first
           }
         : new Response('', { status: 503 });
     }
-    return url.pathname.endsWith('/2/grok/translation.json')
-      ? { result: { content_type: 'POST', text: 'Just started using Twitter', entities: {} } }
-      : guestPost;
+    return guestPost;
   });
 
   const html = await (
-    await requestWithoutAccountProxy('https://fxtwitter.com/jack/status/22')
+    await requestWithoutAccountProxy('https://fxtwitter.com/jack/status/22', workersAI)
   ).text();
   const description = html.match(/<meta property="og:description" content="([^"]*)"/)?.[1] ?? '';
 
@@ -1819,4 +1827,35 @@ test('a Discord player fallback keeps the quote the relay recovered on the first
   expect(relayAnswers).toBe(2);
   expect(description).toMatch(/the hidden quote/);
   expect(description).toMatch(/Just started using Twitter/);
+});
+
+test('a post and quote recovered from the relay are translated with Workers AI', async () => {
+  setTwitterProviderEnv({ relayApiRoot: 'https://relay.test' });
+  const quote = { ...relayedThread.status, id: '21', text: '引用されたポスト', lang: 'ja' };
+  const urls = stubGuestApi(url =>
+    url.hostname === 'relay.test'
+      ? {
+          ...relayedThread,
+          status: { ...relayedThread.status, text: '隠されたポスト', lang: 'ja', quote }
+        }
+      : guestTombstone
+  );
+  const run = vi.fn(async (_model: string, input: { messages: { content: string }[] }) => ({
+    choices: [{ message: { role: 'assistant', content: `EN ${input.messages[1].content}` } }],
+    usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 }
+  }));
+
+  const html = await (
+    await requestWithoutAccountProxy('https://o.fxtwitter.com/jack/status/20', { AI: { run } })
+  ).text();
+
+  expect(urls.find(url => url.hostname === 'relay.test')?.searchParams.get('lang')).toBeNull();
+  expect(run).toHaveBeenCalledTimes(2);
+  expect(html).toContain('EN 隠されたポスト');
+  expect(html).toContain('EN 引用されたポスト');
+
+  await requestWithoutAccountProxy('https://o.fxtwitter.com/jack/status/20/original', {
+    AI: { run }
+  });
+  expect(run).toHaveBeenCalledTimes(2);
 });

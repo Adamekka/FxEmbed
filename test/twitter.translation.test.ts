@@ -76,6 +76,24 @@ describe('Twitter translation fallback', () => {
     expect(status.translation?.provider).toBe('bing');
   });
 
+  test('a failing account proxy does not retry Grok as a guest', async () => {
+    const guestUrls: string[] = [];
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        guestUrls.push(input instanceof Request ? input.url : input.toString());
+        return new Response('', { status: 401 });
+      })
+    );
+    const host = makeHost(null);
+    host.twitterProxy!.fetch = vi.fn(async () => new Response('not json'));
+    const status = await translate(host);
+    vi.unstubAllGlobals();
+
+    expect(guestUrls).toEqual([]);
+    expect(status.translation?.provider).toBe('bing');
+  });
+
   test('retains a valid Grok translation without calling fallback', async () => {
     const host = makeHost({ result: { text: '正在设置我的推特' } });
     const status = await translate(host);
@@ -117,14 +135,14 @@ describe('Twitter translation fallback', () => {
     ['an automatic', true, false],
     ['a requested', false, true]
   ])(
-    '%s translation reaches Polyglot and Workers AI only when requested',
-    async (_label, automatic, usesFallbacks) => {
+    '%s translation reaches Polyglot only when requested, and Workers AI either way',
+    async (_label, automatic, usesPolyglot) => {
       const host = makeAIHost(automatic, '');
       const status = await translate(host);
 
-      expect(host.translatePolyglot).toHaveBeenCalledTimes(usesFallbacks ? 1 : 0);
-      expect(host.translateAI).toHaveBeenCalledTimes(usesFallbacks ? 1 : 0);
-      expect(status.translation?.provider).toBe(usesFallbacks ? 'llm' : undefined);
+      expect(host.translatePolyglot).toHaveBeenCalledTimes(usesPolyglot ? 1 : 0);
+      expect(host.translateAI).toHaveBeenCalledOnce();
+      expect(status.translation?.provider).toBe('llm');
     }
   );
 

@@ -148,9 +148,8 @@ export const handleStatus = async (
   language = suffix.kind === 'language' ? suffix.language : undefined;
 
   /* Embeds of non-English X posts carry an English translation unless the link names a language or
-     says `/original`. Only X translates for free (Bluesky's translators can charge), and API,
-     direct media and gallery responses show no translated text, so those only translate on
-     request. */
+     says `/original`. Bluesky posts are left out by choice, and API, direct media and gallery
+     responses show no translated text, so those only translate on request. */
   const automaticTranslation =
     provider === DataProvider.Twitter &&
     language === undefined &&
