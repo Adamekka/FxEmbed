@@ -21,6 +21,7 @@ afterEach(() => {
 function makeHost(response: unknown): TwitterBuildHost {
   return {
     t: key => key,
+    automaticTranslation: false,
     twitterProxy: {
       fetch: vi.fn(async () => new Response(JSON.stringify(response)))
     },
@@ -29,6 +30,20 @@ function makeHost(response: unknown): TwitterBuildHost {
       source_lang: 'en',
       provider: 'bing'
     }))
+  };
+}
+
+function makeAIHost(automaticTranslation: boolean, polyglotText: string): TwitterBuildHost {
+  return {
+    ...makeHost({ result: { text: '' } }),
+    aiEnabled: true,
+    automaticTranslation,
+    translatePolyglot: vi.fn(async () => ({
+      translated_text: polyglotText,
+      source_lang: 'en',
+      provider: 'bing'
+    })),
+    translateAI: vi.fn(async () => ({ translated_text: '正在设置我的推特' }))
   };
 }
 
@@ -96,5 +111,28 @@ describe('Twitter translation fallback', () => {
     expect((status.quote as APITwitterStatus).translation?.text).toBe('正在设置我的账号');
     expect((status.quote as APITwitterStatus).translation?.provider).toBe('bing');
     expect(host.translatePolyglot).toHaveBeenCalledOnce();
+  });
+
+  test.each([
+    ['an automatic', true, false],
+    ['a requested', false, true]
+  ])(
+    '%s translation reaches Polyglot and Workers AI only when requested',
+    async (_label, automatic, usesFallbacks) => {
+      const host = makeAIHost(automatic, '');
+      const status = await translate(host);
+
+      expect(host.translatePolyglot).toHaveBeenCalledTimes(usesFallbacks ? 1 : 0);
+      expect(host.translateAI).toHaveBeenCalledTimes(usesFallbacks ? 1 : 0);
+      expect(status.translation?.provider).toBe(usesFallbacks ? 'llm' : undefined);
+    }
+  );
+
+  test('a blank Polyglot translation falls through instead of showing an empty translation', async () => {
+    const host = makeAIHost(false, ' \n ');
+    const status = await translate(host);
+
+    expect(host.translatePolyglot).toHaveBeenCalledOnce();
+    expect(status.translation?.text).toBe('正在设置我的推特');
   });
 });

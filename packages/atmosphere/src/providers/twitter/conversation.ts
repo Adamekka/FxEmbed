@@ -169,7 +169,8 @@ const writeDataPoint = (
         host.request?.userAgent ?? '' /* User agent (for aggregating bots calling) */,
         returnCode /* Return code */,
         flagString /* Type of request */,
-        language ?? '' /* For translate feature */
+        /* For translate feature; automatic translations aren't requests */
+        (host.automaticTranslation ? undefined : language) ?? ''
       ],
       doubles: [nsfw ? 1 : 0 /* NSFW media = 1, No NSFW Media = 0 */]
     });
@@ -1089,7 +1090,9 @@ export const constructTwitterThread = async (
           id,
           shownId,
           processThread,
-          language
+          /* The relay would translate with every translator it has, Workers AI included, so an
+             automatic translation leaves the relayed post untranslated */
+          host.automaticTranslation ? undefined : language
         );
         // The relay only answers with a found post, which is an X post here.
         const relayedStatus = relayed?.status as APITwitterStatus | undefined;
@@ -1101,6 +1104,43 @@ export const constructTwitterThread = async (
             relayedQuote.id === hiddenQuoteId);
         if (relayed !== null && relayedStatus && showsWhatWasHidden) {
           const localized = await localizeRelayedMedia(relayed, host);
+          /* Unless a translation was requested, the relay wasn't asked for one (see above), but may
+             have translated anyway: with translators an automatic translation mustn't use, or for a
+             link that asked for the original */
+          if (host.automaticTranslation || language === undefined) {
+            // Quotes nest to any depth in the relayed schema
+            for (const post of [localized.status, ...(localized.thread ?? [])]) {
+              for (
+                let p: { type: string; translation?: unknown; quote?: unknown } | null | undefined =
+                  post;
+                p && !isTombstone(p);
+                p = p.quote as typeof p
+              ) {
+                delete p.translation;
+              }
+            }
+          }
+          /* When only the quote was hidden, the post itself is visible here, so its translation
+             comes from X like any other post's */
+          if (host.automaticTranslation && language !== undefined && !isPostHidden) {
+            const local = await buildAPITwitterStatus(
+              host,
+              result,
+              language,
+              null,
+              legacyAPI,
+              true,
+              'root',
+              id
+            );
+            const translation =
+              local !== null && !isTombstone(local)
+                ? (local as APITwitterStatus).translation
+                : undefined;
+            if (translation !== undefined && localized.status && !isTombstone(localized.status)) {
+              (localized.status as APITwitterStatus).translation = translation;
+            }
+          }
           writeDataPoint(host, language, relayedStatus.possibly_sensitive, '200');
           return localized;
         }
@@ -1400,6 +1440,8 @@ export const constructTwitterThread = async (
     bucket.allStatuses
   );
 
+  /* Automatic translation covers the focal post only */
+  const threadLanguage = host.automaticTranslation ? undefined : language;
   const mergedThreadResults = await Promise.all(
     mergedTimeline.map(async piece => {
       if (isTombstone(piece)) {
@@ -1413,7 +1455,7 @@ export const constructTwitterThread = async (
       const built = await buildAPITwitterStatus(
         host,
         graphqlStatus,
-        language,
+        threadLanguage,
         author,
         legacyAPI,
         true,
@@ -1430,7 +1472,7 @@ export const constructTwitterThread = async (
         host,
         builtStatus,
         tweetId,
-        language,
+        threadLanguage,
         legacyAPI,
         true
       );
@@ -1457,6 +1499,8 @@ const buildConversationReplies = async (
   host: TwitterBuildHost,
   language?: string
 ): Promise<Pick<SocialConversation, 'replies' | 'cursor'>> => {
+  /* Automatic translation covers the focal post only */
+  const replyLanguage = host.automaticTranslation ? undefined : language;
   const replies: APITwitterStatus[] = [];
   await Promise.all(
     bucket.replyStatuses.map(async s => {
@@ -1464,7 +1508,7 @@ const buildConversationReplies = async (
       let builtStatus = (await buildAPITwitterStatus(
         host,
         s,
-        language,
+        replyLanguage,
         null,
         false,
         false
@@ -1474,7 +1518,7 @@ const buildConversationReplies = async (
           host,
           builtStatus,
           tweetId,
-          language,
+          replyLanguage,
           false,
           false
         );
@@ -1606,6 +1650,8 @@ export const constructTwitterConversation = async (
     code: 200
   };
 
+  /* Automatic translation covers the focal post only */
+  const threadLanguage = host.automaticTranslation ? undefined : language;
   const conversationThreadResults = await Promise.all(
     threadPieces.map(async piece => {
       if (isTombstone(piece)) {
@@ -1616,7 +1662,15 @@ export const constructTwitterConversation = async (
       if (tweetId === id) {
         return status;
       }
-      const built = await buildAPITwitterStatus(host, s, language, author, false, false, 'thread');
+      const built = await buildAPITwitterStatus(
+        host,
+        s,
+        threadLanguage,
+        author,
+        false,
+        false,
+        'thread'
+      );
       if (isTombstone(built)) {
         return built;
       }
@@ -1628,7 +1682,7 @@ export const constructTwitterConversation = async (
         host,
         builtStatus,
         tweetId,
-        language,
+        threadLanguage,
         false,
         false
       );

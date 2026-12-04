@@ -9,6 +9,10 @@ export type QuoteStrings = {
   quotedFromTombstone: string;
   /** e.g. `Quoting {name} (@{screen_name})` */
   quotedFrom: string;
+  /** e.g. `📑 Translated from Japanese` for a source language code */
+  translatedFrom: (sourceLanguage: string) => string;
+  /** e.g. `Original text` */
+  originalText: string;
 };
 
 export const handleQuote = (
@@ -23,7 +27,12 @@ export const handleQuote = (
   str += formatQuotedFrom(s.quotedFrom, quote.author?.name || '', quote.author?.screen_name || '');
 
   str += ` \n\n`;
-  str += quote.translation?.text || quote.text;
+  if (quote.translation?.text) {
+    str += `${s.translatedFrom(quote.translation.source_lang)}\n${quote.translation.text}\n\n`;
+    str += `${s.originalText}:\n${quote.text}`;
+  } else {
+    str += quote.text;
+  }
 
   return str;
 };

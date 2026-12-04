@@ -3,6 +3,11 @@ import { DataProvider } from '../../types/data-provider.js';
 import { handleMosaic } from '../../helpers/mosaic.js';
 import { linkFixerBluesky } from '../../helpers/link-fixer.js';
 import { unescapeText } from '../../helpers/unescape-text.js';
+import {
+  isTranslatableLanguageCode,
+  languageMatchesTarget,
+  shouldTranslatePost
+} from '../../helpers/language.js';
 import { blueskyFacetsToApiFacets } from './facets.js';
 import { type BlueskyFetchOpts, fetchPostsByUris, fetchProfilesByActors } from './client.js';
 import { blueskyWebPostUrl, didFromAtUri, rkeyFromPostAtUri } from './uris.js';
@@ -423,38 +428,66 @@ export const buildAPIBlueskyPost = async (
 
   if (
     typeof language === 'string' &&
-    (language.length === 2 || language.length === 5) &&
-    language !== record?.langs?.[0]
+    shouldTranslatePost({
+      sourceLanguage: record?.langs?.[0] ?? null,
+      text: apiStatus.text,
+      targetLanguage: language,
+      detectsLanguage: true
+    })
   ) {
     let didTranslate = false;
+    /* The post's own language when it names a real one; otherwise only a translator's detection
+       can say what the translation is from */
+    let sourceLanguage = isTranslatableLanguageCode(apiStatus.lang)
+      ? apiStatus.lang.toLowerCase()
+      : null;
+    /* Posts without a declared language reach Polyglot too. When it detects the target language
+       there is nothing to translate, and the AI fallback mustn't try either. */
+    let alreadyInTarget = false;
     if (getBlueskyProviderEnv().polyglotDomainList.length > 0 && host.translatePolyglot) {
       const translatePolyglot = await host.translatePolyglot(apiStatus, language);
-      if (translatePolyglot !== null) {
+      /* Polyglot may report `und` or nothing usable, which isn't a detection */
+      const detectedLanguage = translatePolyglot?.source_lang?.trim().toLowerCase();
+      const detected =
+        detectedLanguage !== undefined && isTranslatableLanguageCode(detectedLanguage)
+          ? detectedLanguage
+          : null;
+      alreadyInTarget = detected !== null && languageMatchesTarget(detected, language);
+      sourceLanguage = detected ?? sourceLanguage;
+      /* Without a source language the translation can't be labeled, nor told apart from the
+         original, so it isn't shown */
+      if (
+        translatePolyglot !== null &&
+        !alreadyInTarget &&
+        sourceLanguage !== null &&
+        translatePolyglot.translated_text?.trim()
+      ) {
         apiStatus.translation = {
           text: unescapeText(linkFixerBluesky([], translatePolyglot?.translated_text || '')),
-          source_lang: (translatePolyglot?.source_lang ?? 'en').toLowerCase(),
+          source_lang: sourceLanguage,
           target_lang: language.toLowerCase(),
-          source_lang_en: host.t(
-            `language_${(translatePolyglot?.source_lang ?? 'en').toLowerCase()}`,
-            {
-              lng: 'en'
-            }
-          ),
+          source_lang_en: host.t(`language_${sourceLanguage}`, { lng: 'en' }),
           provider: translatePolyglot?.provider ?? 'polyglot'
         };
         didTranslate = true;
       }
     }
-    if (host.aiEnabled && !didTranslate && host.translateAI) {
-      const translateAPI = await host.translateAI(apiStatus, language);
+    /* Workers AI detects nothing, so it needs the declared or Polyglot-detected language */
+    if (
+      host.aiEnabled &&
+      !didTranslate &&
+      !alreadyInTarget &&
+      sourceLanguage !== null &&
+      host.translateAI
+    ) {
+      // Workers AI reads its source from `lang`, which a post without a declared language lacks
+      const translateAPI = await host.translateAI({ ...apiStatus, lang: sourceLanguage }, language);
       if (translateAPI !== null && translateAPI?.translated_text) {
         apiStatus.translation = {
           text: unescapeText(linkFixerBluesky([], translateAPI.translated_text || '')),
-          source_lang: (apiStatus.lang ?? 'en').toLowerCase(),
+          source_lang: sourceLanguage,
           target_lang: language.toLowerCase(),
-          source_lang_en: host.t(`language_${(apiStatus.lang ?? 'en').toLowerCase()}`, {
-            lng: 'en'
-          }),
+          source_lang_en: host.t(`language_${sourceLanguage}`, { lng: 'en' }),
           provider: 'llm'
         };
       }

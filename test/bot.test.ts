@@ -87,3 +87,182 @@ test('Status response robot (Discord spoiler keeps translation language in activ
   expect(decoded.i).toEqual('20');
   expect(decoded.l).toEqual('zh-tw');
 });
+
+const activitySnowcode = async (url: string) => {
+  const result = await app.request(
+    new Request(url, { method: 'GET', headers: botHeaders }),
+    undefined,
+    harness
+  );
+  expect(result.status).toEqual(200);
+  const match = (await result.text()).match(/\/statuses\/(\d+)/);
+  expect(match?.[1]).toBeTruthy();
+  return decodeSnowcode(match?.[1] ?? '');
+};
+
+test('Status response robot (non-English post translates to English in activity embed)', async () => {
+  const decoded = await activitySnowcode('https://fxtwitter.com/jack/status/21');
+  expect(decoded.i).toEqual('21');
+  expect(decoded.l).toEqual('en');
+});
+
+test('Status response robot (English post skips automatic translation)', async () => {
+  const decoded = await activitySnowcode('https://fxtwitter.com/jack/status/20');
+  expect(decoded.i).toEqual('20');
+  expect(decoded.l).toBeUndefined();
+});
+
+test('Status response robot (language in link overrides automatic translation)', async () => {
+  const decoded = await activitySnowcode('https://fxtwitter.com/jack/status/21/ja');
+  expect(decoded.i).toEqual('21');
+  expect(decoded.l).toBeUndefined();
+});
+
+test('Status response robot (/original keeps a non-English post untranslated)', async () => {
+  const decoded = await activitySnowcode('https://fxtwitter.com/jack/status/21/original');
+  expect(decoded.i).toEqual('21');
+  expect(decoded.l).toBeUndefined();
+  expect(decoded.a).toBeUndefined();
+});
+
+test('Status response robot (automatic translation is marked in activity snowcode)', async () => {
+  const automatic = await activitySnowcode('https://fxtwitter.com/jack/status/21');
+  expect(automatic.a).toEqual(1);
+  const explicit = await activitySnowcode('https://fxtwitter.com/jack/status/21/de');
+  expect(explicit.l).toEqual('de');
+  expect(explicit.a).toBeUndefined();
+});
+
+test('Activity embed renders the automatic translation with the original', async () => {
+  const decoded = await activitySnowcode('https://fxtwitter.com/jack/status/21');
+  const { encodeSnowcode } = await import('../src/helpers/snowcode');
+  const result = await app.request(
+    new Request(`https://fxtwitter.com/api/v1/statuses/${encodeSnowcode(decoded)}`, {
+      method: 'GET',
+      headers: botHeaders
+    }),
+    undefined,
+    harness
+  );
+  expect(result.status).toEqual(200);
+  const { content } = (await result.json()) as { content: string };
+  expect(content).toMatch(/Translated from Japanese/);
+  expect(content).toMatch(/Just started using Twitter/);
+  expect(content).toMatch(/Original text/);
+  expect(content).toMatch(/ツイッターを始めたばかり/);
+});
+
+const embedHtml = async (url: string, userAgent: string) => {
+  const result = await app.request(
+    new Request(url, { method: 'GET', headers: { 'User-Agent': userAgent } }),
+    undefined,
+    harness
+  );
+  expect(result.status).toEqual(200);
+  return result.text();
+};
+
+test('Classic embed shows the automatic translation and the original', async () => {
+  const html = await embedHtml('https://o.fxtwitter.com/jack/status/21', 'Discordbot/2.0');
+  const description = html.match(/<meta property="og:description" content="([^"]*)"/)?.[1] ?? '';
+  expect(description).toMatch(/Translated from Japanese/);
+  expect(description).toMatch(/Just started using Twitter/);
+  expect(description).toMatch(/Original text/);
+  expect(description).toMatch(/ツイッターを始めたばかり/);
+});
+
+test('Classic embed leaves the post untranslated with /original', async () => {
+  const html = await embedHtml('https://o.fxtwitter.com/jack/status/21/original', 'Discordbot/2.0');
+  expect(html).not.toMatch(/Just started using Twitter/);
+  expect(html).toMatch(/ツイッターを始めたばかり/);
+});
+
+test('JSON API does not translate automatically', async () => {
+  const result = await app.request(
+    new Request('https://api.fxtwitter.com/jack/status/21', { method: 'GET', headers: botHeaders }),
+    undefined,
+    harness
+  );
+  expect(result.status).toEqual(200);
+  const body = (await result.json()) as { tweet: { translation?: unknown; text: string } };
+  expect(body.tweet.text).toEqual('ツイッターを始めたばかり');
+  expect(body.tweet.translation).toBeUndefined();
+});
+
+const ogDescription = (html: string) =>
+  html.match(/<meta property="og:description" content="([^"]*)"/)?.[1] ?? '';
+
+test('Discord player fallback still carries the automatic translation', async () => {
+  const html = await embedHtml('https://fxtwitter.com/jack/status/22', 'Discordbot/2.0');
+  expect(html).not.toMatch(/application\/activity\+json/);
+  const description = ogDescription(html);
+  expect(description).toMatch(/Translated from Japanese/);
+  expect(description).toMatch(/Just started using Twitter/);
+  expect(description).toMatch(/ツイッターを始めたばかり/);
+});
+
+test('X link suffixes that are not languages keep the automatic translation', async () => {
+  const decoded = await activitySnowcode('https://fxtwitter.com/jack/status/21/quotes');
+  expect(decoded.l).toEqual('en');
+  expect(decoded.a).toEqual(1);
+});
+
+test('A non-English quote of an English post is translated in the activity embed', async () => {
+  const decoded = await activitySnowcode('https://fxtwitter.com/jack/status/23');
+  expect(decoded.l).toEqual('en');
+  expect(decoded.a).toEqual(1);
+  const { encodeSnowcode } = await import('../src/helpers/snowcode');
+  const result = await app.request(
+    new Request(`https://fxtwitter.com/api/v1/statuses/${encodeSnowcode(decoded)}`, {
+      method: 'GET',
+      headers: botHeaders
+    }),
+    undefined,
+    harness
+  );
+  const { content } = (await result.json()) as { content: string };
+  expect(content).toMatch(/just setting up my twttr/);
+  expect(content).toMatch(/Translated from Japanese/);
+  expect(content).toMatch(/Just started using Twitter/);
+  expect(content).toMatch(/ツイッターを始めたばかり/);
+});
+
+test('A non-English quote keeps its original in the classic embed', async () => {
+  const description = ogDescription(
+    await embedHtml('https://o.fxtwitter.com/jack/status/23', 'Discordbot/2.0')
+  );
+  expect(description).toMatch(/Just started using Twitter/);
+  expect(description).toMatch(/Original text/);
+  expect(description).toMatch(/ツイッターを始めたばかり/);
+});
+
+test('Workers AI only translates when the link asks for a language', async () => {
+  const run = vi.fn(async () => ({
+    response: 'Gerade erst mit Twitter angefangen',
+    usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 }
+  }));
+  /* Grok has nothing, so Workers AI is the only translator left */
+  const env = {
+    ...harness,
+    AI: { run },
+    TwitterProxy: {
+      fetch: async (request: string) =>
+        new URL(request).pathname.endsWith('/2/grok/translation.json')
+          ? new Response('{}')
+          : harness.TwitterProxy.fetch(request)
+    }
+  };
+  const request = (url: string) =>
+    app.request(
+      new Request(url, { method: 'GET', headers: { 'User-Agent': 'Discordbot/2.0' } }),
+      undefined,
+      env
+    );
+
+  await request('https://o.fxtwitter.com/jack/status/21');
+  expect(run).not.toHaveBeenCalled();
+
+  const html = await (await request('https://o.fxtwitter.com/jack/status/21/de')).text();
+  expect(run).toHaveBeenCalledOnce();
+  expect(ogDescription(html)).toMatch(/Gerade erst mit Twitter angefangen/);
+});

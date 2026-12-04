@@ -9,11 +9,17 @@ import { withLocalizedTombstoneMessage } from '../../helpers/tombstone';
 import { translateStatus } from '../../helpers/translate';
 import { translateStatusAI } from '../../helpers/translateAI';
 
-/** Maps Hono request context into {@link TwitterBuildHost} for `@fxembed/atmosphere` Twitter processors. */
-export function twitterBuildHostFromContext(c: Context): TwitterBuildHost {
+/** Maps Hono request context into {@link TwitterBuildHost} for `@fxembed/atmosphere` Twitter processors.
+    `translation` says whether a target language came from the user or from the embed's automatic
+    English. */
+export function twitterBuildHostFromContext(
+  c: Context,
+  translation: 'requested' | 'automatic' = 'requested'
+): TwitterBuildHost {
   return {
     credentialKey: c.env?.CREDENTIAL_KEY,
     aiEnabled: Boolean(c.env?.AI),
+    automaticTranslation: translation === 'automatic',
     twitterProxy: c.env?.TwitterProxy,
     analyticsEngine: c.env?.AnalyticsEngine,
     exceptionWebhookUrl: c.env?.EXCEPTION_DISCORD_WEBHOOK,

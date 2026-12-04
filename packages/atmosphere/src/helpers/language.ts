@@ -27,7 +27,9 @@ export const NON_TRANSLATABLE_LANGUAGE_CODES = new Set([
   'qst' // very short text
 ]);
 
-export const isTranslatableLanguageCode = (language: string | null | undefined): boolean => {
+export const isTranslatableLanguageCode = (
+  language: string | null | undefined
+): language is string => {
   if (typeof language !== 'string') {
     return false;
   }
@@ -74,6 +76,46 @@ export const normalizeLanguage = (language: string) => {
       break;
   }
   return language;
+};
+
+/**
+ * Whether text in `sourceLanguage` already reads as `targetLanguage`. A target without a region
+ * matches every regional variant (`en` matches Bluesky's `en-US`); a regional target only matches
+ * itself, so `zh-tw` still translates `zh-cn`.
+ */
+export const languageMatchesTarget = (sourceLanguage: string, targetLanguage: string): boolean => {
+  const source = normalizeLanguage(sourceLanguage);
+  const target = normalizeLanguage(targetLanguage);
+  return source === target || (!target.includes('-') && source.split('-')[0] === target);
+};
+
+/**
+ * Whether a post should be translated into `targetLanguage`: the target is a supported code, the
+ * post has text, and its language is a real one other than the target. With `detectsLanguage`
+ * (Bluesky's translators), a missing or undetermined (`und`) language is left for the translator
+ * to detect; without it (X, which always reports a language), such a post is skipped.
+ */
+export const shouldTranslatePost = ({
+  sourceLanguage,
+  text,
+  targetLanguage,
+  detectsLanguage
+}: {
+  sourceLanguage: string | null;
+  text: string;
+  targetLanguage: string;
+  detectsLanguage: boolean;
+}): boolean => {
+  const target = normalizeLanguage(targetLanguage);
+  const undetermined = sourceLanguage === null || sourceLanguage.trim().toLowerCase() === 'und';
+  return (
+    (target.length === 2 || target.length === 5) && // ISO 639-1 or regional (e.g. zh-tw)
+    text.trim().length > 0 &&
+    (undetermined
+      ? detectsLanguage
+      : isTranslatableLanguageCode(sourceLanguage) &&
+        !languageMatchesTarget(sourceLanguage, target))
+  );
 };
 
 /**

@@ -19,6 +19,7 @@ import {
 import type { APITwitterStatus } from '@fxembed/atmosphere/types/api-schemas';
 import type { SocialThread } from '@fxembed/atmosphere/types/api-status';
 import fixture from './mocks/TweetResultByRestId/20.json';
+import youtubeFixture from './mocks/TweetResultByRestId/22.json';
 import relayedStatusFixture from './mocks/relay/status-20.json';
 import relayedThreadFixture from './mocks/relay/thread-20.json';
 
@@ -32,7 +33,7 @@ afterEach(() => {
 });
 
 // No account proxy or credential key, so requests take the guest API path.
-const guestHost: TwitterBuildHost = { t: key => key };
+const guestHost: TwitterBuildHost = { t: key => key, automaticTranslation: false };
 
 const stubGuestApi = (respond: (url: URL, init: RequestInit | undefined) => unknown) => {
   const graphqlUrls: URL[] = [];
@@ -1656,4 +1657,166 @@ test('a credential key that cannot decrypt the bundle is tried and reported once
     process.env.ENCRYPTED_CREDENTIALS = ENCRYPTED_CREDENTIALS;
     process.env.CREDENTIALS_IV = CREDENTIALS_IV;
   }
+});
+
+test('an automatic translation does not ask the relay to translate', async () => {
+  setTwitterProviderEnv({ relayApiRoot: 'https://relay.test' });
+  const urls = stubGuestApi(url =>
+    url.hostname === 'relay.test' ? relayedThread : guestTombstone
+  );
+
+  await requestWithoutAccountProxy('https://o.fxtwitter.com/jack/status/20');
+  await requestWithoutAccountProxy('https://o.fxtwitter.com/jack/status/20/de');
+
+  expect(
+    urls.filter(url => url.hostname === 'relay.test').map(url => url.searchParams.get('lang'))
+  ).toEqual([null, 'de']);
+});
+
+test('a visible post keeps its automatic translation when the relay recovers its hidden quote', async () => {
+  setTwitterProviderEnv({ relayApiRoot: 'https://relay.test' });
+  const guestPost = structuredClone(guestPostWithNamedHiddenQuote);
+  guestPost.data.tweetResult.result.legacy = {
+    ...guestPost.data.tweetResult.result.legacy,
+    lang: 'ja',
+    full_text: 'ツイッターを始めたばかり',
+    display_text_range: [0, 12]
+  } as never;
+  const quote = { ...relayedThread.status, id: '21', text: 'the hidden quote' };
+  const urls = stubGuestApi(url =>
+    url.hostname === 'relay.test'
+      ? {
+          ...relayedThread,
+          status: { ...relayedThread.status, text: 'ツイッターを始めたばかり', lang: 'ja', quote }
+        }
+      : url.pathname.endsWith('/2/grok/translation.json')
+        ? { result: { content_type: 'POST', text: 'Just started using Twitter', entities: {} } }
+        : guestPost
+  );
+
+  const html = await (
+    await requestWithoutAccountProxy('https://o.fxtwitter.com/jack/status/20')
+  ).text();
+
+  expect(urls.find(url => url.hostname === 'relay.test')?.searchParams.get('lang')).toBeNull();
+  expect(html).toContain('the hidden quote');
+  expect(html).toContain('Just started using Twitter');
+});
+
+test('relayed translations are kept only when the link asks for a language', async () => {
+  setTwitterProviderEnv({ relayApiRoot: 'https://relay.test' });
+  const translation = (text: string) => ({
+    text,
+    source_lang: 'ja',
+    source_lang_en: 'Japanese',
+    target_lang: 'de',
+    provider: 'polyglot'
+  });
+  const quote = {
+    ...relayedThreadFixture.status,
+    id: '21',
+    text: 'the quote',
+    translation: translation('relayed quote translation'),
+    quote: {
+      ...relayedThreadFixture.status,
+      id: '19',
+      text: 'the nested quote',
+      translation: translation('relayed nested translation')
+    }
+  };
+  const status = {
+    ...relayedThreadFixture.status,
+    quote,
+    translation: translation('relayed status translation')
+  };
+  stubGuestApi(url =>
+    url.hostname === 'relay.test'
+      ? {
+          ...relayedThreadFixture,
+          status,
+          thread: [
+            {
+              ...relayedThreadFixture.status,
+              id: '19',
+              translation: translation('relayed thread translation')
+            },
+            status
+          ]
+        }
+      : guestTombstone
+  );
+
+  const relayedTranslations = async (url: string) => {
+    const body = await (await requestWithoutAccountProxy(url)).text();
+    return ['status', 'quote', 'nested', 'thread'].filter(part =>
+      body.includes(`relayed ${part} translation`)
+    );
+  };
+
+  expect(await relayedTranslations('https://api.fxtwitter.com/2/thread/20')).toEqual([]);
+  expect(await relayedTranslations('https://o.fxtwitter.com/jack/status/20')).toEqual([]);
+  expect(await relayedTranslations('https://o.fxtwitter.com/jack/status/20/original')).toEqual([]);
+  expect(await relayedTranslations('https://api.fxtwitter.com/2/thread/20?lang=de')).toEqual([
+    'status',
+    'quote',
+    'nested',
+    'thread'
+  ]);
+  expect(await relayedTranslations('https://o.fxtwitter.com/jack/status/20/de')).toEqual([
+    'status',
+    'quote'
+  ]);
+});
+
+test('a Discord player fallback keeps the quote the relay recovered on the first fetch', async () => {
+  setTwitterProviderEnv({ relayApiRoot: 'https://relay.test' });
+  // A visible Japanese post linking a YouTube video, quoting a post X hides from guests.
+  const guestPost = structuredClone(youtubeFixture);
+  guestPost.data.tweetResult.result = {
+    ...guestPost.data.tweetResult.result,
+    quoted_status_result: { result: { __typename: 'TweetTombstone' } },
+    legacy: { ...guestPost.data.tweetResult.result.legacy, quoted_status_id_str: '21' }
+  } as never;
+  const quote = { ...relayedThread.status, id: '21', text: 'the hidden quote' };
+  let relayAnswers = 0;
+  stubGuestApi(url => {
+    if (url.hostname === 'relay.test') {
+      /* The translated refetch finds the relay unavailable, so only the first fetch carries the
+         quote */
+      relayAnswers += 1;
+      return relayAnswers === 1
+        ? {
+            ...relayedThread,
+            status: {
+              ...relayedThread.status,
+              id: '22',
+              text: guestPost.data.tweetResult.result.legacy.full_text,
+              lang: 'ja',
+              media: {
+                external: {
+                  type: 'video',
+                  url: 'https://www.youtube.com/embed/dQw4w9WgXcQ',
+                  height: 720,
+                  width: 1280
+                }
+              },
+              quote
+            }
+          }
+        : new Response('', { status: 503 });
+    }
+    return url.pathname.endsWith('/2/grok/translation.json')
+      ? { result: { content_type: 'POST', text: 'Just started using Twitter', entities: {} } }
+      : guestPost;
+  });
+
+  const html = await (
+    await requestWithoutAccountProxy('https://fxtwitter.com/jack/status/22')
+  ).text();
+  const description = html.match(/<meta property="og:description" content="([^"]*)"/)?.[1] ?? '';
+
+  expect(html).not.toMatch(/application\/activity\+json/);
+  expect(relayAnswers).toBe(2);
+  expect(description).toMatch(/the hidden quote/);
+  expect(description).toMatch(/Just started using Twitter/);
 });

@@ -268,11 +268,14 @@ export const constructBlueskyThread = async (
     0,
     fetchOpts
   )) as APIBlueskyStatus;
+  /* The focal post is already built; building it again would repeat its translation request */
   const consumedPosts = (await Promise.all(
     bucket.map(item =>
       isTombstone(item)
         ? Promise.resolve(item)
-        : buildAPIBlueskyPost(host, item, language, 0, fetchOpts)
+        : item.uri === thread.post.uri
+          ? Promise.resolve(consumedPost)
+          : buildAPIBlueskyPost(host, item, language, 0, fetchOpts)
     )
   )) as (APIBlueskyStatus | APIStatusTombstone)[];
 

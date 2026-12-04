@@ -10,6 +10,14 @@ export default {
       // https://api.twitter.com/graphql
       // https://api.x.com/graphql
       const url = new URL(request);
+      // Grok translation for the Japanese fixtures (21, 22 and 23's quote), all to the same text
+      if (url.pathname.endsWith('/2/grok/translation.json')) {
+        return new Response(
+          JSON.stringify({
+            result: { content_type: 'POST', text: 'Just started using Twitter', entities: {} }
+          })
+        );
+      }
       const pathParts = url.pathname.split('/').filter(Boolean);
       const graphqlIdx = pathParts.indexOf('graphql');
       const apiMethod =

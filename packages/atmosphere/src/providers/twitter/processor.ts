@@ -22,6 +22,7 @@ import { translateStatusGrok } from '../../helpers/translate-grok.js';
 import {
   normalizeLanguage,
   isTranslatableLanguageCode,
+  shouldTranslatePost,
   translationDestinationMatches
 } from '../../helpers/language.js';
 import { tcoResolver } from './tcoResolver.js';
@@ -777,7 +778,8 @@ export const buildAPITwitterStatus = async (
       const buildQuote = await buildAPITwitterStatus(
         host,
         quote as GraphQLTwitterStatus,
-        language,
+        /* Embeds show one level of quotes, so an automatic translation stops there */
+        host.automaticTranslation && buildContext === 'quote' ? undefined : language,
         threadAuthor,
         legacyAPI,
         manualTranslationFallback,
@@ -1006,30 +1008,34 @@ export const buildAPITwitterStatus = async (
   }
 
   /* If a language is specified in API or by user, let's try translating it! */
-  const normalizedTarget =
-    typeof language === 'string' ? normalizeLanguage(language) : '';
+  const normalizedTarget = typeof language === 'string' ? normalizeLanguage(language) : '';
   if (
     typeof language === 'string' &&
-    (normalizedTarget.length === 2 || normalizedTarget.length === 5) && // ISO 639-1 or regional (e.g. zh-tw)
-    isTranslatableLanguageCode(status.legacy?.lang) &&
-    normalizedTarget !== normalizeLanguage(status.legacy?.lang || '') &&
-    apiStatus.text.length > 1 // Don't translate if the status text is too short
+    shouldTranslatePost({
+      sourceLanguage: status.legacy?.lang ?? null,
+      text: apiStatus.text,
+      targetLanguage: normalizedTarget,
+      detectsLanguage: false
+    })
   ) {
     console.log(`Attempting to translate status to ${normalizedTarget}...`);
     let didTranslate = false;
+    /* Link cleanup can leave nothing (a translation that's only a t.co link), and an empty
+       translation isn't one, so every translator's result is checked after it */
+    const cleanTranslation = (text: string) =>
+      unescapeText(linkFixer(status.legacy?.entities?.urls, text.trim()));
     const inline = status.grok_translated_post_with_availability;
-    if (
+    const inlineText =
       inline?.is_available === true &&
       inline.data &&
       typeof inline.data.translation === 'string' &&
-      inline.data.translation.trim().length > 0 &&
       translationDestinationMatches(inline.data.destination_language, normalizedTarget)
-    ) {
+        ? cleanTranslation(inline.data.translation)
+        : '';
+    if (inline?.data && inlineText.trim()) {
       const srcLang = (inline.data.source_language || apiStatus.lang || 'en').toLowerCase();
       apiStatus.translation = {
-        text: unescapeText(
-          linkFixer(status.legacy?.entities?.urls, inline.data.translation.trim())
-        ),
+        text: inlineText,
         source_lang: srcLang,
         target_lang: normalizedTarget,
         source_lang_en: host.t(`language_${srcLang}`, { lng: 'en' }),
@@ -1042,11 +1048,11 @@ export const buildAPITwitterStatus = async (
         if (!didTranslate) {
           const translateGrok = await translateStatusGrok(apiStatus, language, host);
           console.log('Grok translation response:', JSON.stringify(translateGrok));
-          if (translateGrok !== null) {
+          const grokText =
+            translateGrok !== null ? cleanTranslation(translateGrok.result?.text || '') : '';
+          if (grokText.trim()) {
             apiStatus.translation = {
-              text: unescapeText(
-                linkFixer(status.legacy?.entities?.urls, translateGrok?.result?.text || '')
-              ),
+              text: grokText,
               source_lang: apiStatus.lang ?? 'en',
               target_lang: normalizedTarget,
               source_lang_en: host.t(`language_${apiStatus.lang ?? 'en'}`, { lng: 'en' }),
@@ -1059,13 +1065,20 @@ export const buildAPITwitterStatus = async (
         console.error('Error translating status with Grok:', error);
       }
 
-      if (getTwitterProviderEnv().polyglotDomainList.length > 0 && !didTranslate) {
+      /* Polyglot can fall back to paid providers, so automatic translations stay on X's own */
+      if (
+        getTwitterProviderEnv().polyglotDomainList.length > 0 &&
+        !host.automaticTranslation &&
+        !didTranslate
+      ) {
         const translatePolyglot = await host.translatePolyglot?.(apiStatus, language);
-        if (translatePolyglot != null) {
+        const polyglotText =
+          translatePolyglot != null
+            ? cleanTranslation(translatePolyglot.translated_text || '')
+            : '';
+        if (translatePolyglot != null && polyglotText.trim()) {
           apiStatus.translation = {
-            text: unescapeText(
-              linkFixer(status.legacy?.entities?.urls, translatePolyglot?.translated_text || '')
-            ),
+            text: polyglotText,
             source_lang: (translatePolyglot?.source_lang ?? 'en').toLowerCase(),
             target_lang: normalizedTarget,
             source_lang_en: host.t(
@@ -1079,14 +1092,13 @@ export const buildAPITwitterStatus = async (
           didTranslate = true;
         }
       }
-      if (host.aiEnabled && !didTranslate) {
+      if (host.aiEnabled && !host.automaticTranslation && !didTranslate) {
         console.log('Falling back to LLM translation');
         const translateAPI = await host.translateAI?.(apiStatus, language);
-        if (translateAPI !== null && translateAPI?.translated_text) {
+        const aiText = cleanTranslation(translateAPI?.translated_text || '');
+        if (translateAPI !== null && aiText.trim()) {
           apiStatus.translation = {
-            text: unescapeText(
-              linkFixer(status.legacy?.entities?.urls, translateAPI?.translated_text || '')
-            ),
+            text: aiText,
             source_lang: apiStatus.lang ?? 'en',
             target_lang: normalizedTarget,
             source_lang_en: host.t(`language_${apiStatus.lang ?? 'en'}`, { lng: 'en' }),

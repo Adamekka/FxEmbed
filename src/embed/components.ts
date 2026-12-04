@@ -1,5 +1,6 @@
 import { Context } from 'hono';
 import i18next from 'i18next';
+import { translatedFromLabel } from '../helpers/language';
 import { Constants } from '../constants';
 import { DataProvider } from '../enum';
 import { Experiment, experimentCheck } from '../experiments';
@@ -222,11 +223,7 @@ const authorHeader = (status: APIStatus): string => {
 };
 
 const translationHeader = (status: APIStatus): string =>
-  `-# 📑 ${escapeMarkdown(
-    i18next.t('translatedFrom').format({
-      language: i18next.t(`language_${status.translation?.source_lang}`)
-    })
-  )}`;
+  `-# 📑 ${escapeMarkdown(translatedFromLabel(status.translation?.source_lang ?? ''))}`;
 
 /** Post text, with the translation first and the original quoted below when there's room */
 const statusBody = (status: APIStatus, maxLength: number): string => {
@@ -267,10 +264,17 @@ const quoteBlock = (quote: APIStatus | APIStatusTombstone): string => {
       screen_name: quote.author?.screen_name ?? ''
     })
   );
-  const quoteText = quote.translation?.text ?? quote.text;
-  const body = quoteText.trim()
-    ? `\n${formatTextMarkdownWithin(quoteText, quote.provider, QUOTE_MAX_LENGTH).markdown}`
-    : '';
+  const quoteMarkdown = (text: string) =>
+    formatTextMarkdownWithin(text, quote.provider, QUOTE_MAX_LENGTH).markdown;
+  /* A translated quote shows the translation, then the original, like the main post */
+  const body = quote.translation?.text
+    ? `\n${translationHeader(quote)}\n${quoteMarkdown(quote.translation.text)}` +
+      (quote.text.trim()
+        ? `\n\n**${escapeMarkdown(i18next.t('ivOriginalText'))}**\n${quoteMarkdown(quote.text)}`
+        : '')
+    : quote.text.trim()
+      ? `\n${quoteMarkdown(quote.text)}`
+      : '';
   return markdownBlockquote(`**${quote.url ? markdownLink(heading, quote.url) : heading}**${body}`);
 };
 

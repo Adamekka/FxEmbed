@@ -29,7 +29,14 @@ import { getBranding } from '../helpers/branding';
 import type { APIStatusTombstone, APITwitterStatus } from '../realms/api/schemas';
 import type { APIStatus, SocialThread } from '../types/apiStatus';
 import { shouldTranscodeGif } from '../helpers/giftranscode';
-import { normalizeLanguage } from '../helpers/language';
+import {
+  hasShownTranslation,
+  labelLanguage,
+  languageMatchesTarget,
+  parseLanguageSuffix,
+  shouldTranslatePost,
+  translatedFromLabel
+} from '../helpers/language';
 import { getVideoTranscodeDomain, getVideoTranscodeDomainBluesky } from '../helpers/transcode';
 import { constructTikTokVideo } from '@fxembed/atmosphere/providers/tiktok/conversation';
 import { constructInstagramPost } from '@fxembed/atmosphere/providers/instagram/post';
@@ -46,6 +53,9 @@ import {
    The component embed uses a non-executable `application/json` script block, which this allows. */
 const EMBED_CONTENT_SECURITY_POLICY =
   "default-src 'none'; img-src * data:; media-src *; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'";
+
+/* Embeds translate posts into this language when the link doesn't name one */
+const AUTO_TRANSLATION_LANGUAGE = 'en';
 
 /**
  * Telegram's link preview plays videos inside an embed container. Instagram
@@ -133,10 +143,44 @@ export const handleStatus = async (
 ): Promise<Response> => {
   console.log('flags', JSON.stringify(flags));
 
-  if (typeof language === 'string') {
-    const normalized = normalizeLanguage(language);
-    language = normalized.length > 0 ? normalized : undefined;
-  }
+  const suffix = parseLanguageSuffix(language);
+  const keepOriginal = suffix.kind === 'original';
+  language = suffix.kind === 'language' ? suffix.language : undefined;
+
+  /* Embeds of non-English X posts carry an English translation unless the link names a language or
+     says `/original`. Only X translates for free (Bluesky's translators can charge), and API,
+     direct media and gallery responses show no translated text, so those only translate on
+     request. */
+  const automaticTranslation =
+    provider === DataProvider.Twitter &&
+    language === undefined &&
+    !keepOriginal &&
+    !flags.api &&
+    !flags.direct &&
+    !flags.gallery;
+  const translationLanguage =
+    language ?? (automaticTranslation ? AUTO_TRANSLATION_LANGUAGE : undefined);
+
+  /* Whether the post or its quote should carry a translation into `translationLanguage`. Only X
+     and Bluesky translate; only Bluesky's translators detect a missing language. */
+  const wantsTranslation = (post: APIStatus | APITwitterStatus): boolean => {
+    const translates = (p: APIStatus | APITwitterStatus) =>
+      translationLanguage !== undefined &&
+      (p.provider === DataProvider.Twitter || p.provider === DataProvider.Bluesky) &&
+      shouldTranslatePost({
+        sourceLanguage: p.lang ?? null,
+        text: p.text,
+        targetLanguage: translationLanguage,
+        detectsLanguage: p.provider === DataProvider.Bluesky
+      });
+    return (
+      translates(post) ||
+      (post.quote !== undefined &&
+        post.quote !== null &&
+        !isTombstone(post.quote) &&
+        translates(post.quote))
+    );
+  };
 
   const isTelegram = (userAgent || '').indexOf('TelegramBot') > -1;
   const isDiscord = (userAgent || '').indexOf('Discordbot') > -1;
@@ -174,24 +218,21 @@ export const handleStatus = async (
     useActivity = false;
   }
   /* The activity embed requests the translation itself, so only fetch it here when it's needed */
-  const fetchLanguage =
-    !shouldUseComponentEmbed && (useActivity || (!flags.noActivity && isDiscord))
-      ? undefined
-      : language;
+  const deferTranslation = useActivity;
 
   let blueskyActivityPdsOut: { pdsHostHint?: string } | undefined;
 
-  if (provider === DataProvider.Twitter) {
-    thread = await constructTwitterThread(
+  const translationSource = automaticTranslation ? 'automatic' : 'requested';
+  const fetchTwitterThread = (fetchLanguage: string | undefined) =>
+    constructTwitterThread(
       statusId,
       fetchWithThreads,
-      twitterBuildHostFromContext(c),
+      twitterBuildHostFromContext(c, translationSource),
       fetchLanguage,
       flags?.api ?? false
     );
-  } else if (provider === DataProvider.Bluesky) {
-    blueskyActivityPdsOut = useActivity ? {} : undefined;
-    thread = (await constructBlueskyThread(
+  const fetchBlueskyThread = async (fetchLanguage: string | undefined) =>
+    (await constructBlueskyThread(
       statusId,
       authorHandle ?? '',
       fetchWithThreads,
@@ -200,6 +241,12 @@ export const handleStatus = async (
       undefined,
       blueskyActivityPdsOut
     )) as SocialThread;
+
+  if (provider === DataProvider.Twitter) {
+    thread = await fetchTwitterThread(deferTranslation ? undefined : translationLanguage);
+  } else if (provider === DataProvider.Bluesky) {
+    blueskyActivityPdsOut = useActivity ? {} : undefined;
+    thread = await fetchBlueskyThread(deferTranslation ? undefined : translationLanguage);
   } else if (provider === DataProvider.TikTok) {
     // Get proxy base URL from the current request for TikTok video proxy
     const requestUrl = new URL(c.req.url);
@@ -300,6 +347,36 @@ export const handleStatus = async (
     (status.media?.external?.url || status.media?.broadcast?.stream?.url)
   ) {
     useActivity = false;
+    /* The translation was left to the activity embed, which this post doesn't get */
+    if (deferTranslation && wantsTranslation(status)) {
+      const translatedThread =
+        provider === DataProvider.Twitter
+          ? await fetchTwitterThread(translationLanguage)
+          : provider === DataProvider.Bluesky
+            ? await fetchBlueskyThread(translationLanguage)
+            : null;
+      const translatedStatus = translatedThread?.status;
+      /* Only the translations are taken: the first answer stays, since a second one can differ
+         (a relay that recovered a hidden quote may not answer again) */
+      if (
+        translatedStatus != null &&
+        !isTombstone(translatedStatus) &&
+        translatedStatus.id === status.id
+      ) {
+        status.translation = translatedStatus.translation;
+        const { quote } = status;
+        const translatedQuote = translatedStatus.quote;
+        if (
+          quote &&
+          !isTombstone(quote) &&
+          translatedQuote &&
+          !isTombstone(translatedQuote) &&
+          translatedQuote.id === quote.id
+        ) {
+          quote.translation = translatedQuote.translation;
+        }
+      }
+    }
   }
 
   if (isTelegram && !flags?.direct && !flags?.gallery && !flags?.api) {
@@ -335,8 +412,15 @@ export const handleStatus = async (
 
   let overrideMedia: APIMedia | undefined;
 
+  const displayLanguage = labelLanguage({
+    target: translationLanguage,
+    automatic: automaticTranslation,
+    translated: hasShownTranslation(status),
+    postLanguage: status.lang
+  });
+
   await i18next.use(icu).init({
-    lng: normalizeLanguage(language ?? status.lang ?? 'en'),
+    lng: displayLanguage,
     resources: translationResources,
     fallbackLng: 'en'
   });
@@ -533,7 +617,7 @@ export const handleStatus = async (
         thread: thread,
         text: newText,
         flags: flags,
-        targetLanguage: language ?? status.lang ?? 'en',
+        targetLanguage: displayLanguage,
         userAgent: userAgent
       });
       headers.push(...instructions.addHeaders);
@@ -551,13 +635,11 @@ export const handleStatus = async (
   if ((status as APITwitterStatus).translation) {
     const { translation } = status as APITwitterStatus;
 
-    const formatText = `📑 {translation}`.format({
-      translation: i18next.t('translatedFrom').format({
-        language: i18next.t(`language_${translation?.source_lang}`)
-      })
-    });
+    const formatText = `📑 ${translatedFromLabel(translation?.source_lang ?? '')}`;
 
-    newText = `${formatText}\n\n` + `${translation?.text}\n\n`;
+    newText =
+      `${formatText}\n\n${translation?.text}\n\n` +
+      `${i18next.t('ivOriginalText')}:\n${status.text}\n\n`;
   }
 
   console.log('overrideMedia', JSON.stringify(overrideMedia));
@@ -919,6 +1001,7 @@ export const handleStatus = async (
     const data: {
       i: string;
       l?: string;
+      a?: number;
       h?: string;
       p?: string;
       t?: number;
@@ -927,9 +1010,17 @@ export const handleStatus = async (
     } = {
       i: statusId
     };
-    /* Convert necessary flags into snowcode data */
-    if (language && language !== status.lang) {
-      data.l = language;
+    /* Convert necessary flags into snowcode data. A language from the link also picks the labels'
+       language, so it goes along whenever it differs from the post's. */
+    if (
+      translationLanguage !== undefined &&
+      (wantsTranslation(status) ||
+        (language !== undefined && !languageMatchesTarget(status.lang ?? '', language)))
+    ) {
+      data.l = translationLanguage;
+      if (automaticTranslation) {
+        data.a = 1;
+      }
     }
     if (status.provider === DataProvider.Bluesky) {
       data.h = status.author.id;

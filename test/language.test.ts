@@ -2,6 +2,8 @@ import { expect, test } from 'vitest';
 import {
   buildLanguageHeaders,
   isTranslatableLanguageCode,
+  languageMatchesTarget,
+  shouldTranslatePost,
   NON_TRANSLATABLE_LANGUAGE_CODES,
   normalizeLanguage,
   translationDestinationMatches
@@ -70,4 +72,45 @@ test('translationDestinationMatches accepts bare zh for Chinese targets', () => 
   expect(translationDestinationMatches('zh-cn', 'zh-tw')).toBe(false);
   expect(translationDestinationMatches('en', 'zh-tw')).toBe(false);
   expect(translationDestinationMatches(null, 'zh-tw')).toBe(false);
+});
+
+test('languageMatchesTarget treats regional variants as the bare target language', () => {
+  expect(languageMatchesTarget('en', 'en')).toBe(true);
+  expect(languageMatchesTarget('en-US', 'en')).toBe(true);
+  expect(languageMatchesTarget('EN-gb', 'en')).toBe(true);
+  expect(languageMatchesTarget('ja', 'en')).toBe(false);
+  expect(languageMatchesTarget('', 'en')).toBe(false);
+});
+
+test('languageMatchesTarget keeps regional targets distinct', () => {
+  expect(languageMatchesTarget('zh-tw', 'zh-tw')).toBe(true);
+  expect(languageMatchesTarget('zh-hant', 'zh-tw')).toBe(true);
+  expect(languageMatchesTarget('zh-cn', 'zh-tw')).toBe(false);
+  expect(languageMatchesTarget('pt', 'pt-br')).toBe(false);
+});
+
+test('shouldTranslatePost needs text, a real source language and a supported target', () => {
+  const x = (sourceLanguage: string | null, text: string, targetLanguage = 'en') =>
+    shouldTranslatePost({ sourceLanguage, text, targetLanguage, detectsLanguage: false });
+  expect(x('ja', 'こんにちは')).toBe(true);
+  expect(x('ja', '猫')).toBe(true);
+  expect(x('en-US', 'some text')).toBe(false);
+  expect(x('zxx', 'https://t.co/x')).toBe(false);
+  expect(x('ja', ' ')).toBe(false);
+  expect(x('ja', 'こんにちは', 'quo')).toBe(false);
+  expect(x(null, 'some text')).toBe(false);
+  expect(x('und', 'some text')).toBe(false);
+});
+
+test('shouldTranslatePost leaves a missing or undetermined language to translators that detect it', () => {
+  const bluesky = (sourceLanguage: string | null) =>
+    shouldTranslatePost({
+      sourceLanguage,
+      text: 'some text',
+      targetLanguage: 'en',
+      detectsLanguage: true
+    });
+  expect(bluesky(null)).toBe(true);
+  expect(bluesky('und')).toBe(true);
+  expect(bluesky('zxx')).toBe(false);
 });

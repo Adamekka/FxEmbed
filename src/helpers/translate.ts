@@ -33,7 +33,12 @@ export const translateStatus = async (
         'Authorization': `Bearer ${Constants.POLYGLOT_ACCESS_TOKEN}`,
         'User-Agent': Constants.FRIENDLY_USER_AGENT
       },
-      body: JSON.stringify({ text: status.text, source_lang: status.lang, target_lang: language })
+      /* Leaving out an unknown or undetermined source lets Polyglot detect it */
+      body: JSON.stringify({
+        text: status.text,
+        source_lang: status.lang && status.lang !== 'und' ? status.lang : undefined,
+        target_lang: language
+      })
     });
 
     const data: PolyglotTranslation = await response.json();

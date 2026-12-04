@@ -1,5 +1,6 @@
 /* eslint-disable no-irregular-whitespace */
 import i18next from 'i18next';
+import { translatedFromLabel } from '../helpers/language';
 import { Constants } from '../constants';
 import { getSocialTextIV } from '../helpers/socialproof';
 import { sanitizeText, wrapForeignLinks as wrapForeignLinksUtil } from '../helpers/utils';
@@ -173,11 +174,7 @@ function getTranslatedText(status: APITwitterStatus, isQuote = false): string | 
     text = populateUserLinks(text, status as APIStatus);
   }
 
-  const formatText = `📑 {translation}`.format({
-    translation: i18next.t('translatedFrom').format({
-      language: i18next.t(`language_${status.translation.source_lang}`)
-    })
-  });
+  const formatText = `📑 ${translatedFromLabel(status.translation.source_lang)}`;
 
   return `<h4>${formatText}</h4>${text}<h4>${i18next.t('ivOriginalText')}</h4>`;
 }

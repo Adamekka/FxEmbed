@@ -1,9 +1,11 @@
 ---
 title: Translate
-description: Append a language code to show translated post text
+description: X embeds translate non-English posts into English; a language code picks another language
 ---
 
-Append a two-letter ISO 639-1 language code to translate the post
+X embeds of posts that aren't in English, and of quoted posts that aren't, show an English translation automatically when X has one. Bluesky posts, direct media (`d.`) and gallery (`g.`) links, and the API only translate when the link names a language.
+
+Append a two-letter ISO 639-1 language code to translate the post into another language
 
 ```
 https://fxtwitter.com/user/status/123456789/en
@@ -18,3 +20,9 @@ The embed will display both the original text and the translation.
   alt="Discord embed of a post showing original and translated text"
   width="450"
 />
+
+Append `/original` to show the post without a translation
+
+```
+https://fxtwitter.com/user/status/123456789/original
+```

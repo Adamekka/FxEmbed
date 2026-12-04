@@ -15,7 +15,7 @@ import translationResources from '../../i18n/resources';
 import { Experiment, experimentCheck } from '../experiments';
 import { Context } from 'hono';
 import { shouldTranscodeGif } from '../helpers/giftranscode';
-import { normalizeLanguage } from '../helpers/language';
+import { hasShownTranslation, labelLanguage, translatedFromLabel } from '../helpers/language';
 import { constructTikTokVideo } from '@fxembed/atmosphere/providers/tiktok/conversation';
 import { constructInstagramPost } from '@fxembed/atmosphere/providers/instagram/post';
 import {
@@ -167,11 +167,7 @@ const getStatusText = (status: APIStatus): StatusTextResult => {
     console.log('translation', JSON.stringify(status.translation));
     const { translation } = status;
 
-    const formatText = `<b>📑 {translation}</b>`.format({
-      translation: i18next.t('translatedFrom').format({
-        language: i18next.t(`language_${translation?.source_lang}`)
-      })
-    });
+    const formatText = `<b>📑 ${translatedFromLabel(translation?.source_lang ?? '')}</b>`;
 
     const translationText = escapeAngleBrackets(translation?.text ?? '');
     text = `${formatText}<br><br>${formatStatus(translationText, status)}<br><br>`;
@@ -183,15 +179,23 @@ const getStatusText = (status: APIStatus): StatusTextResult => {
     if (isTombstone(status.quote)) {
       text += `<blockquote><i>${status.quote.message}</i></blockquote>`;
     } else {
-      const quoteText = escapeAngleBrackets(status.quote.translation?.text ?? status.quote.text)
-        .trim()
-        .replace(/\n/g, '<br>︀︀');
+      const toQuoteHtml = (quoteText: string) =>
+        formatStatus(
+          escapeAngleBrackets(quoteText).trim().replace(/\n/g, '<br>︀︀'),
+          status.quote as APIStatus
+        );
+      const quoteTranslation = status.quote.translation;
+      const quoteBody = quoteTranslation?.text
+        ? `<b>📑 ${translatedFromLabel(quoteTranslation.source_lang)}</b><br>` +
+          `${toQuoteHtml(quoteTranslation.text)}<br><br>` +
+          `<b>${i18next.t('ivOriginalText')}</b><br>${toQuoteHtml(status.quote.text)}`
+        : toQuoteHtml(status.quote.text);
       text += `<blockquote><b>${i18next.t('ivQuoteHeader').format({
         authorName: status.quote.author.name,
         authorURL: status.quote.author.url,
         authorHandle: status.quote.author.screen_name,
         url: status.quote.url
-      })}</b><br>︀<br>${formatStatus(quoteText, status.quote)}</blockquote>`;
+      })}</b><br>︀<br>${quoteBody}</blockquote>`;
     }
   }
   if (status.replying_to) {
@@ -391,6 +395,7 @@ export const handleActivity = async (
   provider: DataProvider
 ): Promise<Response> => {
   let language: string | null = null;
+  let automaticTranslation = false;
   let authorHandle: string | null = null;
   let mediaNumber: number | null = null;
   let textOnly = false;
@@ -399,6 +404,9 @@ export const handleActivity = async (
   const statusId = decoded.i;
   if (decoded.l) {
     language = decoded.l;
+  }
+  if (decoded.a) {
+    automaticTranslation = true;
   }
   if (decoded.h) {
     authorHandle = decoded.h;
@@ -423,7 +431,7 @@ export const handleActivity = async (
     thread = await constructTwitterThread(
       statusId,
       false,
-      twitterBuildHostFromContext(c),
+      twitterBuildHostFromContext(c, automaticTranslation ? 'automatic' : 'requested'),
       language ?? undefined,
       false
     );
@@ -463,7 +471,12 @@ export const handleActivity = async (
   }
 
   await i18next.use(icu).init({
-    lng: normalizeLanguage(language ?? thread.status.lang ?? 'en'),
+    lng: labelLanguage({
+      target: language ?? undefined,
+      automatic: automaticTranslation,
+      translated: hasShownTranslation(thread.status),
+      postLanguage: thread.status.lang
+    }),
     resources: translationResources,
     fallbackLng: 'en'
   });

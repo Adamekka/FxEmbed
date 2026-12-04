@@ -5,7 +5,9 @@ import type { APIStatus, APIStatusTombstone } from '../src/types/apiStatus';
 
 const strings = {
   quotedFromTombstone: 'Quoting an unavailable post',
-  quotedFrom: 'Quoting {name} (@{screen_name})'
+  quotedFrom: 'Quoting {name} (@{screen_name})',
+  translatedFrom: (sourceLanguage: string) => `Translated from ${sourceLanguage}`,
+  originalText: 'Original text'
 };
 
 const quotedStatus = (overrides: Partial<APIStatus> = {}): APIStatus =>
@@ -38,7 +40,7 @@ const quotedStatus = (overrides: Partial<APIStatus> = {}): APIStatus =>
     ...overrides
   }) as APIStatus;
 
-test('quote renders the translation when the quoted post has one', () => {
+test('quote renders the translation followed by the original when the quoted post has one', () => {
   const out = handleQuote(
     quotedStatus({
       translation: {
@@ -52,8 +54,10 @@ test('quote renders the translation when the quoted post has one', () => {
     strings
   );
   expect(out).toContain('Quoting jack (@jack)');
+  expect(out).toContain('Translated from ja');
   expect(out).toContain('texto traducido');
-  expect(out).not.toContain('original quoted text');
+  expect(out).toContain('Original text:\noriginal quoted text');
+  expect(out!.indexOf('texto traducido')).toBeLessThan(out!.indexOf('original quoted text'));
 });
 
 test('quote falls back to the original text when there is no translation', () => {
