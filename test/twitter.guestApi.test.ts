@@ -26,6 +26,7 @@ import relayedThreadFixture from './mocks/relay/thread-20.json';
 const workerProxyRuntime = getTwitterProxyRuntime();
 
 afterEach(() => {
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
   setTwitterProviderEnv({ relayApiRoot: null });
@@ -61,6 +62,29 @@ test('a cached guest miss is confirmed past the edge cache', async () => {
 
   expect(response.data?.tweetResult?.result).toEqual(fixture.data.tweetResult.result);
   expect(graphqlUrls.map(url => url.searchParams.has('_'))).toEqual([false, true]);
+});
+
+test('a guest response that stalls mid-body is retried', async () => {
+  vi.useFakeTimers();
+  let attempts = 0;
+  stubGuestApi((_url, init) => {
+    attempts++;
+    if (attempts > 1) return fixture;
+    // Headers arrive, then the body never finishes; like fetch, the stream fails on abort.
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('{"data":'));
+        init?.signal?.addEventListener('abort', () => controller.error(init.signal?.reason));
+      }
+    });
+    return new Response(body, { status: 200 });
+  });
+
+  const response = fetchByRestId('20', guestHost, false, undefined);
+  await vi.advanceTimersByTimeAsync(3500);
+
+  expect((await response).data?.tweetResult?.result).toEqual(fixture.data.tweetResult.result);
+  expect(attempts).toBe(2);
 });
 
 test('a found guest post is served from the edge cache', async () => {

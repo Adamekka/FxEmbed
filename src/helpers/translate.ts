@@ -2,6 +2,7 @@ import { Context } from 'hono';
 import type { APIMastodonStatus, APITwitterStatus } from '../realms/api/schemas';
 import { Constants } from '../constants';
 import { normalizeLanguage } from './language';
+import { TRANSLATION_TIMEOUT_MS } from './translateAI';
 
 const getDomain = (): string | null => {
   const polyglotDomains: string[] = Constants.POLYGLOT_DOMAIN_LIST;
@@ -33,6 +34,8 @@ export const translateStatus = async (
         'Authorization': `Bearer ${Constants.POLYGLOT_ACCESS_TOKEN}`,
         'User-Agent': Constants.FRIENDLY_USER_AGENT
       },
+      /* Also covers reading the body below */
+      signal: AbortSignal.timeout(TRANSLATION_TIMEOUT_MS),
       /* Leaving out an unknown or undetermined source lets Polyglot detect it */
       body: JSON.stringify({
         text: status.text,

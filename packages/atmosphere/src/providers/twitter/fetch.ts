@@ -139,21 +139,30 @@ export const twitterFetch = async (
     headers['x-twitter-active-user'] = 'yes';
     headers['x-guest-token'] = guestToken;
     let response: unknown;
-    let apiRequest: Response | null;
+    let apiRequest: Response;
+    let responseText: string;
+    /* The body is read inside each request's timeout: X can send the headers and then stall the
+       body, which would otherwise hold the embed up with no limit */
+    const readWithBody = async (request: Promise<Response>) => {
+      const res = await request;
+      return { res, text: await res.text() };
+    };
 
     try {
       if (useElongator && typeof host.twitterProxy !== 'undefined') {
         const performanceStart = performance.now();
         const headers2 = headers;
         headers2['x-twitter-auth-type'] = 'OAuth2Session';
-        apiRequest = await withTimeout((signal: AbortSignal) =>
-          host.twitterProxy!.fetch(url, {
-            method: method,
-            headers: headers2,
-            signal: signal,
-            body: body
-          })
-        );
+        ({ res: apiRequest, text: responseText } = await withTimeout((signal: AbortSignal) =>
+          readWithBody(
+            host.twitterProxy!.fetch(url, {
+              method: method,
+              headers: headers2,
+              signal: signal,
+              body: body
+            })
+          )
+        ));
         const performanceEnd = performance.now();
         console.log(`Account proxy request finished after ${performanceEnd - performanceStart}ms`);
       } else if (useElongator && host.credentialKey) {
@@ -163,30 +172,34 @@ export const twitterFetch = async (
         let usedInProcessAccountProxy = false;
         if (await hasUsableTwitterAccounts(host)) {
           usedInProcessAccountProxy = true;
-          apiRequest = await withTimeout((signal: AbortSignal) =>
-            proxyTwitterRequest(
-              new Request(url, {
-                method: method ?? 'GET',
-                headers: headers2,
-                signal,
-                body
-              }),
-              {
-                CREDENTIAL_KEY: host.credentialKey,
-                EXCEPTION_DISCORD_WEBHOOK: host.exceptionWebhookUrl
-              }
+          ({ res: apiRequest, text: responseText } = await withTimeout((signal: AbortSignal) =>
+            readWithBody(
+              proxyTwitterRequest(
+                new Request(url, {
+                  method: method ?? 'GET',
+                  headers: headers2,
+                  signal,
+                  body
+                }),
+                {
+                  CREDENTIAL_KEY: host.credentialKey,
+                  EXCEPTION_DISCORD_WEBHOOK: host.exceptionWebhookUrl
+                }
+              )
             )
-          );
+          ));
         } else {
           console.log('CREDENTIAL_KEY set but no bundled accounts; using guest API');
-          apiRequest = await withTimeout((signal: AbortSignal) =>
-            fetch(url, {
-              method: method,
-              headers: headers,
-              signal: signal,
-              body: body
-            })
-          );
+          ({ res: apiRequest, text: responseText } = await withTimeout((signal: AbortSignal) =>
+            readWithBody(
+              fetch(url, {
+                method: method,
+                headers: headers,
+                signal: signal,
+                body: body
+              })
+            )
+          ));
         }
         const performanceEnd = performance.now();
         console.log(
@@ -194,24 +207,25 @@ export const twitterFetch = async (
         );
       } else {
         const performanceStart = performance.now();
-        apiRequest = await withTimeout((signal: AbortSignal) =>
-          fetch(url, {
-            method: method,
-            headers: headers,
-            signal: signal,
-            body: body
-          })
-        );
+        ({ res: apiRequest, text: responseText } = await withTimeout((signal: AbortSignal) =>
+          readWithBody(
+            fetch(url, {
+              method: method,
+              headers: headers,
+              signal: signal,
+              body: body
+            })
+          )
+        ));
         const performanceEnd = performance.now();
         console.log(`Guest API request successful after ${performanceEnd - performanceStart}ms`);
       }
 
-      const _response = (await apiRequest?.text()) ?? '';
       try {
-        response = JSON.parse(_response);
+        response = JSON.parse(responseText);
       } catch (_e) {
-        if (_response.split('\n').length > 1) {
-          response = detokenize(_response);
+        if (responseText.split('\n').length > 1) {
+          response = detokenize(responseText);
         } else {
           throw new Error(`Failed to parse response as JSON ${_e}`, { cause: _e });
         }

@@ -3,9 +3,11 @@ import type { APIMastodonStatus, APITwitterStatus } from '../realms/api/schemas'
 import i18next from 'i18next';
 import { normalizeLanguage } from './language';
 
-/* Embeds wait on this, and chat apps give up on slow previews, so a post whose translation (both
-   models together) takes longer shows untranslated. A normal answer takes about a second. */
-const AI_TRANSLATION_TIMEOUT_MS = 5000;
+/* Embeds wait on translations, and chat apps give up on slow previews, so each translator gets
+   this long: Polyglot on its own, and both Workers AI models together. One that runs out gives up,
+   and the post shows untranslated unless the next one answers. A normal answer takes about a
+   second. */
+export const TRANSLATION_TIMEOUT_MS = 5000;
 
 class TranslationTimeoutError extends Error {}
 
@@ -16,9 +18,7 @@ const withTranslationDeadline = <T>(work: Promise<T>, deadline: number): Promise
       setTimeout(
         () =>
           reject(
-            new TranslationTimeoutError(
-              `Workers AI took longer than ${AI_TRANSLATION_TIMEOUT_MS}ms`
-            )
+            new TranslationTimeoutError(`Workers AI took longer than ${TRANSLATION_TIMEOUT_MS}ms`)
           ),
         Math.max(0, deadline - Date.now())
       )
@@ -98,7 +98,7 @@ export const translateStatusAI = async (
   c: Context
 ): Promise<CFAITranslation | null> => {
   const language = normalizeLanguage(_language);
-  const deadline = Date.now() + AI_TRANSLATION_TIMEOUT_MS;
+  const deadline = Date.now() + TRANSLATION_TIMEOUT_MS;
 
   console.log('Using LLM translation');
 
