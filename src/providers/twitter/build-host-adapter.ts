@@ -4,7 +4,7 @@ import { TWITTER_RELAY_HEADER } from '@fxembed/atmosphere/providers/twitter/rela
 import type { Context } from 'hono';
 import i18next from 'i18next';
 import { experimentCheck, Experiment } from '../../experiments';
-import { shouldTranscodeGif } from '../../helpers/giftranscode';
+import { shouldTranscodeGifWithReachableTranscoder } from '../../helpers/giftranscode';
 import { withLocalizedTombstoneMessage } from '../../helpers/tombstone';
 import { translateStatus } from '../../helpers/translate';
 import { translateStatusAI } from '../../helpers/translateAI';
@@ -12,10 +12,13 @@ import { translateStatusAI } from '../../helpers/translateAI';
 /** Maps Hono request context into {@link TwitterBuildHost} for `@fxembed/atmosphere` Twitter processors.
     `translation` says whether a target language came from the user or from the embed's automatic
     English. */
-export function twitterBuildHostFromContext(
+export async function twitterBuildHostFromContext(
   c: Context,
   translation: 'requested' | 'automatic' = 'requested'
-): TwitterBuildHost {
+): Promise<TwitterBuildHost> {
+  /* Resolved here because media processing asks synchronously, and this is the one place every
+     Twitter build passes through before it does. */
+  const transcodeGifs = await shouldTranscodeGifWithReachableTranscoder(c);
   return {
     credentialKey: c.env?.CREDENTIAL_KEY,
     aiEnabled: Boolean(c.env?.AI),
@@ -33,7 +36,7 @@ export function twitterBuildHostFromContext(
     t: (key, options) => i18next.t(key, options as Record<string, unknown>),
     translatePolyglot: (status, lang) => translateStatus(status as never, lang, c),
     translateAI: (status, lang) => translateStatusAI(status as never, lang, c),
-    shouldTranscodeGif: () => shouldTranscodeGif(c),
+    shouldTranscodeGif: () => transcodeGifs,
     useWebpInsteadOfGifForKitchensink: () => {
       return (
         experimentCheck(Experiment.KITCHENSINK_GIF) &&

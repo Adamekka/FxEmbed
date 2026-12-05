@@ -39,16 +39,16 @@ These comma-separated lists define which domains route to which realm:
 
 ### Service Domains
 
-| Variable                           | Description                                                                                                                                                                          |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `MOSAIC_DOMAIN_LIST`               | Mosaic image generation service endpoint(s)                                                                                                                                          |
-| `GIF_TRANSCODE_DOMAIN_LIST`        | GIF transcoding service endpoint(s)                                                                                                                                                  |
-| `VIDEO_TRANSCODE_DOMAIN_LIST`      | Video transcoding service endpoint(s)                                                                                                                                                |
-| `VIDEO_TRANSCODE_BSKY_DOMAIN_LIST` | Bluesky video transcoding endpoint(s)                                                                                                                                                |
-| `POLYGLOT_DOMAIN_LIST`             | Translation service endpoint(s)                                                                                                                                                      |
-| `POLYGLOT_ACCESS_TOKEN`            | Translation service access token                                                                                                                                                     |
-| `TWITTER_ROOT`                     | Base Twitter/X URL for redirects                                                                                                                                                     |
-| `TWITTER_RELAY_API_ROOT`           | Another FxEmbed API origin for posts X hides from logged-out users when this instance has no X accounts. Defaults to `https://api.fxtwitter.com` when unset; set it empty to disable |
+| Variable                           | Description                                                                                                                                                                             |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `MOSAIC_DOMAIN_LIST`               | Mosaic image generation service endpoint(s)                                                                                                                                             |
+| `GIF_TRANSCODE_DOMAIN_LIST`        | [FastGIF](https://github.com/FxEmbed/fastgif) endpoint(s). Each is checked once a minute with `HEAD /`, which must answer 404 without a redirect; while any fails, GIFs are sent as MP4 |
+| `VIDEO_TRANSCODE_DOMAIN_LIST`      | Video transcoding service endpoint(s)                                                                                                                                                   |
+| `VIDEO_TRANSCODE_BSKY_DOMAIN_LIST` | Bluesky video transcoding endpoint(s)                                                                                                                                                   |
+| `POLYGLOT_DOMAIN_LIST`             | Translation service endpoint(s)                                                                                                                                                         |
+| `POLYGLOT_ACCESS_TOKEN`            | Translation service access token                                                                                                                                                        |
+| `TWITTER_ROOT`                     | Base Twitter/X URL for redirects                                                                                                                                                        |
+| `TWITTER_RELAY_API_ROOT`           | Another FxEmbed API origin for posts X hides from logged-out users when this instance has no X accounts. Defaults to `https://api.fxtwitter.com` when unset; set it empty to disable    |
 
 ### Sentry (Error Reporting)
 

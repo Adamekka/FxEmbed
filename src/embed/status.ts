@@ -222,11 +222,11 @@ export const handleStatus = async (
   let blueskyActivityPdsOut: { pdsHostHint?: string } | undefined;
 
   const translationSource = automaticTranslation ? 'automatic' : 'requested';
-  const fetchTwitterThread = (fetchLanguage: string | undefined) =>
+  const fetchTwitterThread = async (fetchLanguage: string | undefined) =>
     constructTwitterThread(
       statusId,
       fetchWithThreads,
-      twitterBuildHostFromContext(c, translationSource),
+      await twitterBuildHostFromContext(c, translationSource),
       fetchLanguage,
       flags?.api ?? false
     );

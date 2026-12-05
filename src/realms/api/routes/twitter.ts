@@ -64,7 +64,7 @@ const shouldIncludeAboutAccount = (c: Context) => {
 };
 
 export const statusAPIRequest: RouteHandler<typeof statusV2Route> = async c => {
-  const host = twitterBuildHostFromContext(c);
+  const host = await twitterBuildHostFromContext(c);
   const { id } = c.req.valid('param');
   const { lang } = c.req.valid('query');
 
@@ -86,7 +86,7 @@ export const statusAPIRequest: RouteHandler<typeof statusV2Route> = async c => {
 };
 
 export const statusRepostsAPIRequest: RouteHandler<typeof statusRepostsV2Route> = async c => {
-  const host = twitterBuildHostFromContext(c);
+  const host = await twitterBuildHostFromContext(c);
   const { id } = c.req.valid('param');
   const query = c.req.valid('query');
 
@@ -109,7 +109,7 @@ export const statusRepostsAPIRequest: RouteHandler<typeof statusRepostsV2Route> 
 export const statusQuotesAPIRequest: RouteHandler<typeof statusQuotesV2Route> = async c => {
   const unavailable = twitterSearchUnavailable<typeof statusQuotesV2Route>(c);
   if (unavailable) return unavailable;
-  const host = twitterBuildHostFromContext(c);
+  const host = await twitterBuildHostFromContext(c);
   const { id } = c.req.valid('param');
   const query = c.req.valid('query');
 
@@ -130,7 +130,7 @@ export const statusQuotesAPIRequest: RouteHandler<typeof statusQuotesV2Route> = 
 };
 
 export const threadAPIRequest: RouteHandler<typeof threadV2Route> = async c => {
-  const host = twitterBuildHostFromContext(c);
+  const host = await twitterBuildHostFromContext(c);
   const { id } = c.req.valid('param');
   const { lang } = c.req.valid('query');
 
@@ -158,7 +158,7 @@ const rankingModeMap: Record<string, TweetDetailRankingMode> = {
 };
 
 export const conversationAPIRequest: RouteHandler<typeof conversationV2Route> = async c => {
-  const host = twitterBuildHostFromContext(c);
+  const host = await twitterBuildHostFromContext(c);
   const { id } = c.req.valid('param');
   const query = c.req.valid('query');
 
@@ -185,7 +185,7 @@ export const conversationAPIRequest: RouteHandler<typeof conversationV2Route> = 
 };
 
 export const profileAPIRequest: RouteHandler<typeof profileV2Route> = async c => {
-  const host = twitterBuildHostFromContext(c);
+  const host = await twitterBuildHostFromContext(c);
   const { handle } = c.req.valid('param');
   const parsed = parseHandleOrId(handle);
 
@@ -206,7 +206,7 @@ export const profileAPIRequest: RouteHandler<typeof profileV2Route> = async c =>
 };
 
 export const profileAboutAPIRequest: RouteHandler<typeof profileAboutV2Route> = async c => {
-  const host = twitterBuildHostFromContext(c);
+  const host = await twitterBuildHostFromContext(c);
   const { handle } = c.req.valid('param');
   const aboutResponse = await profileAboutAPI(handle, host);
   const { httpStatus, payload } = normalizeApiJsonResponse(
@@ -229,7 +229,7 @@ type TwitterProfileStatusesResult = Awaited<
 >;
 
 export const profileStatusesAPIRequest = (async (c): Promise<TwitterProfileStatusesResult> => {
-  const host = twitterBuildHostFromContext(c);
+  const host = await twitterBuildHostFromContext(c);
   const { handle } = c.req.valid('param');
   const query = c.req.valid('query');
 
@@ -287,7 +287,7 @@ export const profileStatusesAPIRequest = (async (c): Promise<TwitterProfileStatu
 }) as RouteHandler<typeof profileStatusesV2Route>;
 
 export const profileArticlesAPIRequest: RouteHandler<typeof profileArticlesV2Route> = async c => {
-  const host = twitterBuildHostFromContext(c);
+  const host = await twitterBuildHostFromContext(c);
   const { handle } = c.req.valid('param');
   const query = c.req.valid('query');
 
@@ -315,7 +315,7 @@ export const profileArticlesAPIRequest: RouteHandler<typeof profileArticlesV2Rou
 };
 
 export const profileMediaAPIRequest: RouteHandler<typeof profileMediaV2Route> = async c => {
-  const host = twitterBuildHostFromContext(c);
+  const host = await twitterBuildHostFromContext(c);
   const { handle } = c.req.valid('param');
   const query = c.req.valid('query');
 
@@ -343,7 +343,7 @@ export const profileMediaAPIRequest: RouteHandler<typeof profileMediaV2Route> = 
 };
 
 export const profileFollowersAPIRequest: RouteHandler<typeof profileFollowersV2Route> = async c => {
-  const host = twitterBuildHostFromContext(c);
+  const host = await twitterBuildHostFromContext(c);
   const { handle } = c.req.valid('param');
   const query = c.req.valid('query');
 
@@ -364,7 +364,7 @@ export const profileFollowersAPIRequest: RouteHandler<typeof profileFollowersV2R
 };
 
 export const profileFollowingAPIRequest: RouteHandler<typeof profileFollowingV2Route> = async c => {
-  const host = twitterBuildHostFromContext(c);
+  const host = await twitterBuildHostFromContext(c);
   const { handle } = c.req.valid('param');
   const query = c.req.valid('query');
 
@@ -387,7 +387,7 @@ export const profileFollowingAPIRequest: RouteHandler<typeof profileFollowingV2R
 export const searchAPIRequest: RouteHandler<typeof searchV2Route> = async c => {
   const unavailable = twitterSearchUnavailable<typeof searchV2Route>(c);
   if (unavailable) return unavailable;
-  const host = twitterBuildHostFromContext(c);
+  const host = await twitterBuildHostFromContext(c);
   const query = c.req.valid('query');
   const q = query.q;
 
@@ -411,7 +411,7 @@ export const searchAPIRequest: RouteHandler<typeof searchV2Route> = async c => {
 export const searchUsersAPIRequest: RouteHandler<typeof searchUsersV2Route> = async c => {
   const unavailable = twitterSearchUnavailable<typeof searchUsersV2Route>(c);
   if (unavailable) return unavailable;
-  const host = twitterBuildHostFromContext(c);
+  const host = await twitterBuildHostFromContext(c);
   const query = c.req.valid('query');
 
   const searchResponse = await searchUsersAPI(
@@ -434,7 +434,7 @@ export const searchUsersAPIRequest: RouteHandler<typeof searchUsersV2Route> = as
 };
 
 export const trendsAPIRequest: RouteHandler<typeof trendsV2Route> = async c => {
-  const host = twitterBuildHostFromContext(c);
+  const host = await twitterBuildHostFromContext(c);
   const query = c.req.valid('query');
   const type = query.type ?? 'trending';
   const count = query.count ?? 20;
@@ -455,7 +455,7 @@ export const trendsAPIRequest: RouteHandler<typeof trendsV2Route> = async c => {
 export const typeaheadAPIRequest: RouteHandler<typeof typeaheadV2Route> = async c => {
   const unavailable = twitterSearchUnavailable<typeof typeaheadV2Route>(c);
   if (unavailable) return unavailable;
-  const host = twitterBuildHostFromContext(c);
+  const host = await twitterBuildHostFromContext(c);
   const query = c.req.valid('query');
   const response = await typeaheadAPI(query.q, host, {
     resultType: query.result_type,

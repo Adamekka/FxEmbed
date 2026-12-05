@@ -5,7 +5,6 @@ import { handleQuote } from '../helpers/quote';
 import { DataProvider } from '../enum';
 import type { APITwitterStatus } from '../realms/api/schemas';
 import { getBranding } from '../helpers/branding';
-import { getGIFTranscodeDomain, shouldTranscodeGif } from '../helpers/giftranscode';
 import { getVideoTranscodeDomain, getVideoTranscodeDomainBluesky } from '../helpers/transcode';
 
 export const renderVideo = (
@@ -61,18 +60,6 @@ export const renderVideo = (
   }
 
   let url = video.url;
-
-  if (
-    status.provider !== DataProvider.Bluesky &&
-    shouldTranscodeGif(properties.context) &&
-    video.type === 'gif'
-  ) {
-    url = video.url.replace(
-      Constants.TWITTER_VIDEO_BASE,
-      `https://${getGIFTranscodeDomain(status.id)}`
-    );
-    console.log('We passed checks for transcoding GIFs, feeding embed url', url);
-  }
 
   // console.log('status', status);
   console.log('provider', status.provider);

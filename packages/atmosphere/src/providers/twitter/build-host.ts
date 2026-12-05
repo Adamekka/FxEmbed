@@ -42,7 +42,8 @@ export type TwitterBuildHost = {
     isRelayRequest: boolean;
   };
   /**
-   * Gif transcode gating (worker uses experiments + host lists; same as former `shouldTranscodeGif(c)`).
+   * Gif transcode gating, fixed when the host is built (the worker uses experiments, host lists and
+   * whether its transcoders are reachable).
    */
   shouldTranscodeGif?: () => boolean;
   /**

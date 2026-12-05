@@ -31,7 +31,7 @@ export const handleProfile = async (
   flags: InputFlags
 ): Promise<Response> => {
   console.log('flags', JSON.stringify(flags));
-  const api = await userAPI(username, twitterBuildHostFromContext(c), true);
+  const api = await userAPI(username, await twitterBuildHostFromContext(c), true);
   const user = api?.user as APIUser;
 
   /* Catch this request if it's an API response */

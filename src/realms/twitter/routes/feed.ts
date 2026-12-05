@@ -146,7 +146,7 @@ async function serveFeed(
     apiResult = await profileStatusesAPIPaginated(
       parsed,
       q.count,
-      twitterBuildHostFromContext(c),
+      await twitterBuildHostFromContext(c),
       q.withReplies,
       q.language
     );
@@ -156,7 +156,7 @@ async function serveFeed(
     apiResult = await profileMediaAPIPaginated(
       parsed,
       q.count,
-      twitterBuildHostFromContext(c),
+      await twitterBuildHostFromContext(c),
       q.withReplies,
       q.language
     );

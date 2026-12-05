@@ -43,7 +43,14 @@ export default defineConfig({
       // changes isolate setup and can surface empty `process.env` for app code, breaking realm routing
       // (e.g. api.fxbsky.app must match BLUESKY_API_HOST_LIST, not the embed bluesky realm).
       miniflare: {
-        compatibilityDate
+        compatibilityDate,
+        // Embed requests probe the GIF transcoder before using it; answer as a healthy one would so
+        // the suite neither depends on that live host nor waits on it. Tests that stub `fetch` see
+        // their own stub instead.
+        outboundService: (request: Request) =>
+          new URL(request.url).hostname === 'gif.fxtwitter.com'
+            ? new Response(null, { status: 404 })
+            : fetch(request)
       }
     })
   ],
