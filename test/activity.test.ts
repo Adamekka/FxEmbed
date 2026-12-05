@@ -3,6 +3,7 @@ import { app } from '../src/worker';
 import { expect, test } from 'vitest';
 import harness from './helpers/harness';
 import { botHeaders, twitterBaseUrl } from './helpers/data';
+import { encodeSnowcode } from '../src/helpers/snowcode';
 
 test('Status activity basic status', async () => {
   const result = await app.request(
@@ -371,4 +372,49 @@ test('Status activity quote and video', async () => {
     name: 'Twitter for Android',
     website: null
   });
+});
+
+const twitterActivity = async (statusId: string) => {
+  const result = await app.request(
+    new Request(`https://fxtwitter.com/api/v1/statuses/${encodeSnowcode({ i: statusId })}`, {
+      method: 'GET',
+      headers: botHeaders
+    }),
+    undefined,
+    harness
+  );
+  expect(result.status).toEqual(200);
+  return (await result.json()) as ActivityStatus;
+};
+
+test('Status activity reply shows the post it replies to above it', async () => {
+  const response = await twitterActivity('991800');
+  expect(response.content).toMatch(
+    new RegExp(
+      `^<blockquote><b>↩ <a href="${twitterBaseUrl}/jack/status/20">jack</a> ` +
+        `\\(<a href="${twitterBaseUrl}/jack">@jack</a>\\)</b><br>︀<br>just setting up my twttr</blockquote>`
+    )
+  );
+  expect(response.content.indexOf('just setting up my twttr')).toBeLessThan(
+    response.content.indexOf('welcome to the site')
+  );
+});
+
+test('Status activity reply names the author when its parent cannot be loaded', async () => {
+  const response = await twitterActivity('991801');
+  expect(response.content).toMatch(
+    new RegExp(`^<sub>↩ <a href="${twitterBaseUrl}/jack" class="u-url mention">@jack</a></sub><br>`)
+  );
+  expect(response.content).toMatch(/replying to a post that is gone/);
+  expect(response.content).not.toMatch(/<blockquote>/);
+});
+
+test('Status activity reply to an unavailable post says why it is gone', async () => {
+  const response = await twitterActivity('991802');
+  expect(response.content).toMatch(
+    new RegExp(
+      `^<blockquote><b>↩ <a href="${twitterBaseUrl}/jack/status/991803">@jack</a></b><br><i>[^<]+</i></blockquote>`
+    )
+  );
+  expect(response.content).toMatch(/replying to a suspended account/);
 });

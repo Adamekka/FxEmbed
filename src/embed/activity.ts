@@ -9,7 +9,7 @@ import { Constants } from '../constants';
 import { getActivitySocialProof } from '../helpers/socialproof';
 import i18next from 'i18next';
 import icu from 'i18next-icu';
-import { escapeRegex } from '../helpers/utils';
+import { escapeRegex, formatReplyingToAuthorLabel, truncateWithEllipsis } from '../helpers/utils';
 import { decodeSnowcode } from '../helpers/snowcode';
 import translationResources from '../../i18n/resources';
 import { Experiment, experimentCheck } from '../experiments';
@@ -27,7 +27,20 @@ import {
   facetUtf16RangeOnPlainText,
   normalizeUtf16EntityRange
 } from '../helpers/twitterTextIndices';
-import { getLocalizedTombstoneLine, isTombstone } from '../helpers/tombstone';
+import {
+  getLocalizedTombstoneLine,
+  isTombstone,
+  tombstoneMessageForReason
+} from '../helpers/tombstone';
+import type { APIStatusTombstone } from '../realms/api/schemas';
+
+/* The parent sits above the reply, so a long parent would push the reply itself out of view */
+const REPLY_PARENT_MAX_LENGTH = 300;
+
+/* What the linkifiers match in a URL path and in a mention or hashtag name. Shortening the parent
+   uses them too, to tell whether it cut one of those links. */
+const URL_PATH_CHARS = String.raw`[-\w()@:%+.~#?&/=]`;
+const NAME_CHARS = String.raw`[\w.]`;
 
 const convertArticleMediaToAttachment = (
   media: TwitterApiMedia
@@ -141,8 +154,59 @@ interface StatusTextResult {
 
 const escapeAngleBrackets = (text: string) => text.replaceAll('<', '&lt;').replaceAll('>', '&gt;');
 
-const getStatusText = (status: APIStatus): StatusTextResult => {
+/* Body of a post shown inside another one (a quote or a reply's parent): the translation first,
+   then the original. `fitText` shortens each text where the caller needs it. */
+const nestedPostBody = (post: APIStatus, fitText: (text: string) => string): string => {
+  const toHtml = (text: string) =>
+    formatStatus(escapeAngleBrackets(fitText(text)).trim().replace(/\n/g, '<br>︀︀'), post);
+  const { translation } = post;
+  return translation?.text
+    ? `<b>📑 ${translatedFromLabel(translation.source_lang)}</b><br>` +
+        `${toHtml(translation.text)}<br><br>` +
+        `<b>${i18next.t('ivOriginalText')}</b><br>${toHtml(post.text)}`
+    : toHtml(post.text);
+};
+
+/* The post a reply answers, quoted above it. Without the parent, only its author is named. */
+const replyParentHtml = (
+  replyingTo: NonNullable<APIStatus['replying_to']>,
+  parent: APIStatus | APIStatusTombstone | null
+): string => {
+  if (parent === null) {
+    return `<sub>↩ <a href="${replyingTo.profile_url}" class="u-url mention">${escapeAngleBrackets(formatReplyingToAuthorLabel(replyingTo))}</a></sub><br>`;
+  }
+  if (isTombstone(parent)) {
+    const header = `↩ <a href="${replyingTo.url ?? replyingTo.profile_url}">${escapeAngleBrackets(formatReplyingToAuthorLabel(replyingTo))}</a>`;
+    return `<blockquote><b>${header}</b><br><i>${tombstoneMessageForReason(parent.reason)}</i></blockquote>`;
+  }
+  /* Links and mentions are linkified after shortening, so one cut in the middle would point
+     somewhere else; it's dropped instead */
+  const fitText = (text: string) => {
+    if (text.length <= REPLY_PARENT_MAX_LENGTH) return text;
+    const cut = truncateWithEllipsis(text, REPLY_PARENT_MAX_LENGTH).slice(0, -1);
+    /* A token running up to the cut was cut inside when the next character would have continued it */
+    const next = text.charAt(cut.length);
+    const url = cut.match(new RegExp(String.raw`https?:\/\/${URL_PATH_CHARS}*$`))?.[0];
+    const name = cut.match(new RegExp(`[@#]${NAME_CHARS}*$`))?.[0];
+    const cutToken =
+      url !== undefined && new RegExp(URL_PATH_CHARS).test(next)
+        ? url
+        : name !== undefined && new RegExp(NAME_CHARS).test(next)
+          ? name
+          : '';
+    return `${cut.slice(0, cut.length - cutToken.length).trimEnd()}…`;
+  };
+  const header = `↩ <a href="${parent.url}">${escapeAngleBrackets(parent.author.name ?? '')}</a> (<a href="${parent.author.url}">@${parent.author.screen_name}</a>)`;
+  const body = parent.text.trim() ? `<br>︀<br>${nestedPostBody(parent, fitText)}` : '';
+  return `<blockquote><b>${header}</b>${body}</blockquote>`;
+};
+
+const getStatusText = (
+  status: APIStatus,
+  replyParent: APIStatus | APIStatusTombstone | null
+): StatusTextResult => {
   let text: string;
+  const replyPrefix = status.replying_to ? replyParentHtml(status.replying_to, replyParent) : '';
 
   // Check if is Twitter so we can detect article
   if (status.provider === DataProvider.Twitter) {
@@ -155,7 +219,7 @@ const getStatusText = (status: APIStatus): StatusTextResult => {
       });
 
       // Prepend article title
-      text = `<b>📰 ${twitterStatus.article.title}</b>${articleResult.html}`;
+      text = `${replyPrefix}<b>📰 ${twitterStatus.article.title}</b>${articleResult.html}`;
 
       return { text, articleMedia: articleResult.collectedMedia };
     }
@@ -179,17 +243,7 @@ const getStatusText = (status: APIStatus): StatusTextResult => {
     if (isTombstone(status.quote)) {
       text += `<blockquote><i>${status.quote.message}</i></blockquote>`;
     } else {
-      const toQuoteHtml = (quoteText: string) =>
-        formatStatus(
-          escapeAngleBrackets(quoteText).trim().replace(/\n/g, '<br>︀︀'),
-          status.quote as APIStatus
-        );
-      const quoteTranslation = status.quote.translation;
-      const quoteBody = quoteTranslation?.text
-        ? `<b>📑 ${translatedFromLabel(quoteTranslation.source_lang)}</b><br>` +
-          `${toQuoteHtml(quoteTranslation.text)}<br><br>` +
-          `<b>${i18next.t('ivOriginalText')}</b><br>${toQuoteHtml(status.quote.text)}`
-        : toQuoteHtml(status.quote.text);
+      const quoteBody = nestedPostBody(status.quote as APIStatus, quoteText => quoteText);
       text += `<blockquote><b>${i18next.t('ivQuoteHeader').format({
         authorName: status.quote.author.name,
         authorURL: status.quote.author.url,
@@ -198,9 +252,7 @@ const getStatusText = (status: APIStatus): StatusTextResult => {
       })}</b><br>︀<br>${quoteBody}</blockquote>`;
     }
   }
-  if (status.replying_to) {
-    text = `<sub>↩ <a href="${status.replying_to.profile_url}" class="u-url mention">${status.replying_to.display_name ?? ''} (@${status.replying_to.screen_name})</a></sub><br>${text}`;
-  }
+  text = replyPrefix + text;
   if (status.poll) {
     text += `${generatePoll(status.poll)}`;
   }
@@ -227,7 +279,9 @@ const linkifyMentions = (text: string, status: APIStatus) => {
       baseUrl = `${Constants.INSTAGRAM_ROOT}/`;
       break;
   }
-  const matches = text.match(/(?<!https?:\/\/[\w.\-_%$@&?!:;/'()*]+)@([\w.]+)(?=\W|$)/g);
+  const matches = text.match(
+    new RegExp(String.raw`(?<!https?:\/\/[\w.\-_%$@&?!:;/'()*]+)@(${NAME_CHARS}+)(?=\W|$)`, 'g')
+  );
 
   console.log('matches', matches);
   // deduplicate mentions
@@ -257,7 +311,9 @@ const linkifyHashtags = (text: string, status: APIStatus) => {
       baseUrl = `${Constants.INSTAGRAM_ROOT}/explore/tags`;
       break;
   }
-  const matches = text.match(/(?<!https?:\/\/[\w.\-_%$@&?!:;/'()*]+)#([\w.]+)(?=\W|$)/g);
+  const matches = text.match(
+    new RegExp(String.raw`(?<!https?:\/\/[\w.\-_%$@&?!:;/'()*]+)#(${NAME_CHARS}+)(?=\W|$)`, 'g')
+  );
   console.log('matches', matches);
   // deduplicate hashtags
   [...new Set(matches ?? [])]?.forEach(hashtag => {
@@ -272,7 +328,10 @@ const linkifyHashtags = (text: string, status: APIStatus) => {
 
 const statusLinkWrapper = (text: string) => {
   const matches = text.match(
-    /(?<!href=")https?:\/\/(?:www\.)?[-\w@:%.+~#=]{1,256}\.[a-zA-Z\d()]{1,6}\b([-\w()@:%+.~#?&/=]*)(?=\W|$)/g
+    new RegExp(
+      String.raw`(?<!href=")https?:\/\/(?:www\.)?[-\w@:%.+~#=]{1,256}\.[a-zA-Z\d()]{1,6}\b(${URL_PATH_CHARS}*)(?=\W|$)`,
+      'g'
+    )
   );
   [...new Set(matches ?? [])]?.forEach(url => {
     text = text.replace(
@@ -427,23 +486,52 @@ export const handleActivity = async (
   console.log('snowcode params', JSON.stringify(decoded));
 
   let thread: SocialThread;
+  /* The post a reply answers, shown above it. Null when the post isn't a reply or its parent
+     couldn't be loaded. */
+  let replyParent: APIStatus | APIStatusTombstone | null = null;
   if (provider === DataProvider.Twitter) {
-    thread = await constructTwitterThread(
-      statusId,
-      false,
-      await twitterBuildHostFromContext(c, automaticTranslation ? 'automatic' : 'requested'),
-      language ?? undefined,
-      false
+    const host = await twitterBuildHostFromContext(
+      c,
+      automaticTranslation ? 'automatic' : 'requested'
     );
+    thread = await constructTwitterThread(statusId, false, host, language ?? undefined, false);
+    const replyingTo =
+      thread.status && !isTombstone(thread.status) ? thread.status.replying_to : null;
+    /* X returns a reply without its parent, so the parent takes a lookup of its own */
+    if (replyingTo) {
+      try {
+        const parentThread = await constructTwitterThread(
+          replyingTo.status,
+          false,
+          /* Nobody asked for the parent itself, so it stays out of request analytics */
+          { ...host, analyticsEngine: undefined },
+          language ?? undefined,
+          false
+        );
+        replyParent = (parentThread.status as APIStatus | APIStatusTombstone | null) ?? null;
+      } catch (error) {
+        /* The parent only adds context, so the reply still embeds without it */
+        console.error(
+          `Reply parent ${replyingTo.status} of ${statusId} could not be loaded`,
+          error
+        );
+      }
+    }
   } else if (provider === DataProvider.Bluesky) {
+    const replyParentOut: { status: APIBlueskyStatus | APIStatusTombstone | null } = {
+      status: null
+    };
     thread = await constructBlueskyThread(
       statusId,
       authorHandle ?? '',
       false,
       blueskyBuildHostFromContext(c),
       language ?? undefined,
-      preferredProxyServiceHost ? { preferredProxyServiceHost } : undefined
+      preferredProxyServiceHost ? { preferredProxyServiceHost } : undefined,
+      undefined,
+      replyParentOut
     );
+    replyParent = replyParentOut.status as APIStatus | APIStatusTombstone | null;
   } else if (provider === DataProvider.TikTok) {
     // Get proxy base URL from the current request for TikTok video proxy
     const requestUrl = new URL(c.req.url);
@@ -474,7 +562,12 @@ export const handleActivity = async (
     lng: labelLanguage({
       target: language ?? undefined,
       automatic: automaticTranslation,
-      translated: hasShownTranslation(thread.status),
+      translated:
+        hasShownTranslation(thread.status) ||
+        /* Only the parent's own translation is shown; its quote isn't */
+        (replyParent !== null &&
+          !isTombstone(replyParent) &&
+          replyParent.translation !== undefined),
       postLanguage: thread.status.lang
     }),
     resources: translationResources,
@@ -482,7 +575,7 @@ export const handleActivity = async (
   });
 
   // Get status text and article media
-  const statusResult = getStatusText(thread.status as APIStatus);
+  const statusResult = getStatusText(thread.status as APIStatus, replyParent);
   const statusText = statusResult.text;
   const articleMedia = statusResult.articleMedia;
 

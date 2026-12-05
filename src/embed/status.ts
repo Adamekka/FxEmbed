@@ -1014,6 +1014,9 @@ export const handleStatus = async (
     if (
       translationLanguage !== undefined &&
       (wantsTranslation(status) ||
+        /* The activity embed shows a reply's parent, which only it fetches, so only it can tell
+           whether the parent needs translating */
+        status.replying_to !== null ||
         (language !== undefined && !languageMatchesTarget(status.lang ?? '', language)))
     ) {
       data.l = translationLanguage;

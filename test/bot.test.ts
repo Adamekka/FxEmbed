@@ -112,6 +112,13 @@ test('Status response robot (English post skips automatic translation)', async (
   expect(decoded.l).toBeUndefined();
 });
 
+test('Status response robot (English reply passes the target on for its parent)', async () => {
+  const decoded = await activitySnowcode('https://fxtwitter.com/jack/status/991800');
+  expect(decoded.i).toEqual('991800');
+  expect(decoded.l).toEqual('en');
+  expect(decoded.a).toEqual(1);
+});
+
 test('Status response robot (language in link overrides automatic translation)', async () => {
   const decoded = await activitySnowcode('https://fxtwitter.com/jack/status/21/ja');
   expect(decoded.i).toEqual('21');
@@ -225,6 +232,25 @@ test('A non-English quote of an English post is translated in the activity embed
   expect(content).toMatch(/Translated from Japanese/);
   expect(content).toMatch(/Just started using Twitter/);
   expect(content).toMatch(/ツイッターを始めたばかり/);
+});
+
+test('A non-English parent of an English reply is translated in the activity embed', async () => {
+  const decoded = await activitySnowcode('https://fxtwitter.com/jack/status/991804');
+  const { encodeSnowcode } = await import('../src/helpers/snowcode');
+  const result = await app.request(
+    new Request(`https://fxtwitter.com/api/v1/statuses/${encodeSnowcode(decoded)}`, {
+      method: 'GET',
+      headers: botHeaders
+    }),
+    undefined,
+    harness
+  );
+  const { content } = (await result.json()) as { content: string };
+  const parent = content.match(/^<blockquote>.*?<\/blockquote>/)?.[0] ?? '';
+  expect(parent).toMatch(/Translated from Japanese/);
+  expect(parent).toMatch(/Just started using Twitter/);
+  expect(parent).toMatch(/ツイッターを始めたばかり/);
+  expect(content).toMatch(/the first post in Japanese/);
 });
 
 test('A non-English quote keeps its original in the classic embed', async () => {

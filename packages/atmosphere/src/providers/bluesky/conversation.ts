@@ -222,7 +222,11 @@ export const constructBlueskyThread = async (
   host: BlueskyBuildHost,
   language: string | undefined,
   extraFetchOpts?: BlueskyFetchOpts,
-  out?: { pdsHostHint?: string }
+  out?: { pdsHostHint?: string },
+  /* Passing this asks for the post a reply answers, which getPostThread already returns, so the
+     activity embed can show it without another request. `status` stays null for a post that isn't
+     a reply, or whose parent couldn't be built. */
+  replyParentOut?: { status: APIBlueskyStatus | APIStatusTombstone | null }
 ): Promise<SocialThread> => {
   const credentialKey = host.credentialKey;
   const fetchOpts: BlueskyFetchOpts = { credentialKey, ...extraFetchOpts };
@@ -261,6 +265,34 @@ export const constructBlueskyThread = async (
     ? await collectProcessedThreadPosts(thread, author, fetchOpts)
     : [thread.post];
 
+  /* Built alongside the focal post, since neither depends on the other */
+  const parentNode = thread.parent;
+  const buildReplyParent = async (): Promise<APIBlueskyStatus | APIStatusTombstone | null> => {
+    if (!parentNode) return null;
+    if ('post' in parentNode && parentNode.post) {
+      return (await buildAPIBlueskyPost(
+        host,
+        parentNode.post,
+        language,
+        0,
+        fetchOpts
+      )) as APIBlueskyStatus;
+    }
+    /* Same stub handling as the thread walk above */
+    if ('uri' in parentNode && !('post' in parentNode)) {
+      return buildBlueskyTombstone(blueskyThreadStubTombstoneReason(parentNode), parentNode.uri);
+    }
+    console.error(`Reply parent of ${uri} has an unrecognized shape`, JSON.stringify(parentNode));
+    return null;
+  };
+  const replyParent = replyParentOut
+    ? buildReplyParent().catch(error => {
+        /* The parent only adds context, so the focal post still embeds without it */
+        console.error(`Reply parent of ${uri} could not be built`, error);
+        return null;
+      })
+    : Promise.resolve(null);
+
   const consumedPost = (await buildAPIBlueskyPost(
     host,
     thread.post,
@@ -278,6 +310,10 @@ export const constructBlueskyThread = async (
           : buildAPIBlueskyPost(host, item, language, 0, fetchOpts)
     )
   )) as (APIBlueskyStatus | APIStatusTombstone)[];
+
+  if (replyParentOut) {
+    replyParentOut.status = await replyParent;
+  }
 
   return {
     status: consumedPost,

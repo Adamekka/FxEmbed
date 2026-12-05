@@ -1,0 +1,13 @@
+{
+  "data": {
+    "tweetResult": {
+      "result": {
+        "__typename": "TweetTombstone",
+        "tombstone": {
+          "__typename": "TextTombstone",
+          "text": { "rtl": false, "text": "This Post is from a suspended account.", "entities": [] }
+        }
+      }
+    }
+  }
+}
