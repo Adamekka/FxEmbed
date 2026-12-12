@@ -1,13 +1,131 @@
 import { afterEach, expect, test, vi } from 'vitest';
-import type { Context } from 'hono';
-import { translateStatusAI } from '../src/helpers/translateAI';
+import { Context } from 'hono';
+import { limitDiscordTranslations, translateStatusAI } from '../src/helpers/translateAI';
 
 const status = { text: 'ツイッターを始めたばかり', lang: 'ja' } as APIStatus;
-const contextWith = (run: (...args: unknown[]) => unknown) =>
-  ({ env: { AI: { run } } }) as never as Context;
+const contextWith = (run: (...args: unknown[]) => unknown, host = 'fxtwitter.com') =>
+  new Context(
+    new Request(`https://${host}/jack/status/21`, { headers: { 'User-Agent': 'Discordbot/2.0' } }),
+    { env: { AI: { run } } }
+  );
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+test('a long Chinese post translates in parallel and keeps every paragraph in order', async () => {
+  vi.useFakeTimers();
+  const paragraphs = Array.from(
+    { length: 8 },
+    (_, i) => `第${i + 1}段${'今天是个好日子。'.repeat(21)}`
+  );
+  const post = { ...status, text: paragraphs.join('\n\n'), lang: 'zh' };
+  const run = vi.fn(async (_model: unknown, input: unknown) => {
+    const text = (input as { messages: { content: string }[] }).messages[1].content;
+    const index = paragraphs.indexOf(text);
+    // The full post takes over 20s. Later sections finish first when requested together.
+    await new Promise(resolve => setTimeout(resolve, index < 0 ? 23000 : 6000 - index * 400));
+    return { choices: [{ message: { content: `Paragraph ${index + 1}` } }] };
+  });
+
+  const translation = translateStatusAI(post, 'en', contextWith(run));
+  await vi.advanceTimersByTimeAsync(6000);
+
+  expect(run).toHaveBeenCalledTimes(paragraphs.length);
+  expect((await translation)?.translated_text).toBe(
+    paragraphs.map((_, i) => `Paragraph ${i + 1}`).join('\n\n')
+  );
+});
+
+test('only the missing sentence group uses the second model', async () => {
+  const first = '今天是个好日子。'.repeat(29);
+  const second = '明天会更好。'.repeat(10);
+  const run = vi
+    .fn()
+    .mockResolvedValueOnce({ choices: [{ message: { content: 'Today is a good day.' } }] })
+    .mockResolvedValueOnce({ choices: [] })
+    .mockResolvedValueOnce({ translated_text: 'Tomorrow will be better.' });
+
+  const translation = await translateStatusAI(
+    { ...status, text: first + second, lang: 'zh' },
+    'en',
+    contextWith(run)
+  );
+
+  expect(run).toHaveBeenCalledTimes(3);
+  expect(run).toHaveBeenLastCalledWith('@cf/meta/m2m100-1.2b', {
+    text: second,
+    source_lang: 'zh',
+    target_lang: 'en'
+  });
+  expect(translation?.translated_text).toBe('Today is a good day. Tomorrow will be better.');
+});
+
+test.each([
+  [
+    'all paragraphs and indentation',
+    Array.from({ length: 24 }, (_, i) => `${i} ${'こんにちは。'.repeat(24)}`).join('\n\n　　'),
+    8
+  ],
+  [
+    'a link query at a possible sentence boundary',
+    'a'.repeat(663) + ' https://www.youtube.com/watch?v=abc123. ' + 'B'.repeat(100),
+    2
+  ]
+] as const)('a long post preserves %s', async (_label, text, count) => {
+  const run = vi.fn(async (_model: unknown, input: unknown) => ({
+    choices: [
+      { message: { content: (input as { messages: { content: string }[] }).messages[1].content } }
+    ]
+  }));
+  const translation = await translateStatusAI({ ...status, text }, 'en', contextWith(run));
+
+  expect(run).toHaveBeenCalledTimes(count);
+  expect(translation?.translated_text).toBe(text);
+});
+
+test('Discord shares one X embed deadline across posts, separate from API requests', async () => {
+  vi.useFakeTimers();
+  const run = vi.fn(async () => {
+    await new Promise(resolve => setTimeout(resolve, 4000));
+    return { choices: [{ message: { content: 'Just started using Twitter' } }] };
+  });
+  const embed = contextWith(run);
+  const api = contextWith(run, 'api.fxtwitter.com');
+  await limitDiscordTranslations(embed, () => Promise.resolve());
+  await vi.advanceTimersByTimeAsync(1000);
+  const first = [embed, api].map(c => translateStatusAI(status, 'en', c));
+  await vi.advanceTimersByTimeAsync(4000);
+  expect((await Promise.all(first)).every(Boolean)).toBe(true);
+
+  const second = [embed, api].map(c => translateStatusAI(status, 'en', c));
+  await vi.advanceTimersByTimeAsync(4000);
+  expect(await second[0]).toBeNull();
+  expect(await second[1]).not.toBeNull();
+  expect(await translateStatusAI(status, 'en', embed)).toBeNull();
+  expect(run).toHaveBeenCalledTimes(4);
+});
+
+test('one stalled section drops the entire translation without a late retry', async () => {
+  vi.useFakeTimers();
+  const paragraph = '今天是个好日子。'.repeat(21);
+  const stalled = Promise.withResolvers<never>();
+  const run = vi
+    .fn()
+    .mockResolvedValueOnce({ choices: [{ message: { content: 'First' } }] })
+    .mockReturnValueOnce(stalled.promise);
+
+  const translation = translateStatusAI(
+    { ...status, text: `${paragraph}\n\n${paragraph}`, lang: 'zh' },
+    'en',
+    contextWith(run)
+  );
+  await vi.advanceTimersByTimeAsync(7500);
+
+  expect(await translation).toBeNull();
+  stalled.reject(new Error('late failure'));
+  await vi.advanceTimersByTimeAsync(1);
+  expect(run).toHaveBeenCalledTimes(2);
 });
 
 test('an exhausted daily allowance stops after the first model', async () => {

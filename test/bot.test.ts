@@ -262,6 +262,44 @@ test('A non-English quote keeps its original in the classic embed', async () => 
   expect(description).toMatch(/ツイッターを始めたばかり/);
 });
 
+const twitterProxyWithoutGrok = {
+  fetch: async (request: string) =>
+    new URL(request).pathname.endsWith('/2/grok/translation.json')
+      ? new Response('{}')
+      : harness.TwitterProxy.fetch(request)
+};
+
+test('a Discord quote and the main post share the time spent on Polyglot and Workers AI', async () => {
+  let now = Date.now();
+  const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+  const polyglot = vi.fn(async () => {
+    now += 4500;
+    return Response.json({});
+  });
+  vi.stubGlobal('fetch', polyglot);
+  const run = vi.fn(async () => {
+    now += 4000;
+    return { choices: [{ message: { content: 'Übersetztes Zitat' } }] };
+  });
+  try {
+    /* The Japanese quote uses up the time left after Polyglot. The English post still
+       embeds without starting a second round of translation requests. */
+    const response = await app.request(
+      'https://o.fxtwitter.com/jack/status/23/de',
+      { headers: { 'User-Agent': 'Discordbot/2.0' } },
+      { AI: { run }, TwitterProxy: twitterProxyWithoutGrok }
+    );
+    const description = ogDescription(await response.text());
+    expect(description).toContain('Übersetztes Zitat');
+    expect(description).toContain('just setting up my twttr');
+    expect(polyglot).toHaveBeenCalledOnce();
+    expect(run).toHaveBeenCalledOnce();
+  } finally {
+    clock.mockRestore();
+    vi.unstubAllGlobals();
+  }
+});
+
 test('Workers AI translates automatically and for a requested language', async () => {
   const run = vi.fn(async () => ({
     // Workers AI answers Gemma requests with an OpenAI-style chat completion
@@ -272,12 +310,7 @@ test('Workers AI translates automatically and for a requested language', async (
   const env = {
     ...harness,
     AI: { run },
-    TwitterProxy: {
-      fetch: async (request: string) =>
-        new URL(request).pathname.endsWith('/2/grok/translation.json')
-          ? new Response('{}')
-          : harness.TwitterProxy.fetch(request)
-    }
+    TwitterProxy: twitterProxyWithoutGrok
   };
   const request = (url: string) =>
     app.request(

@@ -26,3 +26,11 @@ Append `/original` to show the post without a translation
 ```
 https://fxtwitter.com/user/status/123456789/original
 ```
+
+## Known gaps
+
+Workers AI splits long posts at paragraphs or sentences and translates up to eight sections at once so the preview can arrive on time. Very long posts or long text with no sentence boundaries can still take too long. If translation times out or a section fails, the embed keeps the original text so it never shows an incomplete translation.
+
+A sentence break after an abbreviation can lose context. Splitting at arbitrary positions would risk breaking words or links, so Workers AI sticks to paragraph and sentence boundaries.
+
+On Discord, the post, its quote and the post it replies to share one time limit. A slow translation of a quote can leave too little time to translate the main post.
