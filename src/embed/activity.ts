@@ -11,6 +11,11 @@ import i18next from 'i18next';
 import icu from 'i18next-icu';
 import { escapeRegex, formatReplyingToAuthorLabel, truncateWithEllipsis } from '../helpers/utils';
 import { decodeSnowcode } from '../helpers/snowcode';
+import {
+  applyActivityBudget,
+  previewTimeLeft,
+  waitForPreviewData
+} from '../helpers/previewDeadline';
 import translationResources from '../../i18n/resources';
 import { Experiment, experimentCheck } from '../experiments';
 import { Context } from 'hono';
@@ -157,8 +162,7 @@ const escapeAngleBrackets = (text: string) => text.replaceAll('<', '&lt;').repla
 /* Body of a post shown inside another one (a quote or a reply's parent): the translation first,
    then the original. `fitText` shortens each text where the caller needs it. */
 const nestedPostBody = (post: APIStatus, fitText: (text: string) => string): string => {
-  const toHtml = (text: string) =>
-    formatStatus(escapeAngleBrackets(fitText(text)).trim().replace(/\n/g, '<br>︀︀'), post);
+  const toHtml = (text: string) => formatStatus(fitText(text), post);
   const { translation } = post;
   return translation?.text
     ? `<b>📑 ${translatedFromLabel(translation.source_lang)}</b><br>` +
@@ -225,7 +229,7 @@ const getStatusText = (
     }
   }
 
-  const convertedStatusText = escapeAngleBrackets(status.text).trim().replace(/\n/g, '<br>︀︀');
+  const original = formatStatus(status.text, status);
 
   if (status.translation) {
     console.log('translation', JSON.stringify(status.translation));
@@ -233,11 +237,10 @@ const getStatusText = (
 
     const formatText = `<b>📑 ${translatedFromLabel(translation?.source_lang ?? '')}</b>`;
 
-    const translationText = escapeAngleBrackets(translation?.text ?? '');
-    text = `${formatText}<br><br>${formatStatus(translationText, status)}<br><br>`;
-    text += `<blockquote><b>${i18next.t('ivOriginalText')}</b><br>${formatStatus(convertedStatusText, status)}</blockquote>`;
+    text = `${formatText}<br><br>${formatStatus(translation.text, status)}<br><br>`;
+    text += `<blockquote><b>${i18next.t('ivOriginalText')}</b><br>${original}</blockquote>`;
   } else {
-    text = formatStatus(convertedStatusText, status) + '<br><br>';
+    text = original + '<br><br>';
   }
   if (status.quote) {
     if (isTombstone(status.quote)) {
@@ -441,6 +444,8 @@ const formatStatus = (text: string, status: APIStatus) => {
     });
     text = text.trim().replace(/\n/g, '<br>︀︀');
   } else {
+    // HTML collapses literal newlines, including those between translated paragraphs.
+    text = escapeAngleBrackets(text).trim().replace(/\n/g, '<br>︀︀');
     text = statusLinkWrapper(text);
     text = linkifyMentions(text, status);
     text = linkifyHashtags(text, status);
@@ -460,6 +465,7 @@ export const handleActivity = async (
   let textOnly = false;
   let forceMosaic = false;
   const decoded = decodeSnowcode(snowcode);
+  applyActivityBudget(c, decoded.b);
   const statusId = decoded.i;
   if (decoded.l) {
     language = decoded.l;
@@ -500,15 +506,22 @@ export const handleActivity = async (
     /* X returns a reply without its parent, so the parent takes a lookup of its own */
     if (replyingTo) {
       try {
-        const parentThread = await constructTwitterThread(
-          replyingTo.status,
-          false,
-          /* Nobody asked for the parent itself, so it stays out of request analytics */
-          { ...host, analyticsEngine: undefined },
-          language ?? undefined,
-          false
+        /* Bound the whole lookup, including X retries and any translation. If it runs
+           out of time, the existing author link still gives the reply context. */
+        const parentThread = await waitForPreviewData(
+          'Reply parent lookup',
+          previewTimeLeft(c, 'parent'),
+          () =>
+            constructTwitterThread(
+              replyingTo.status,
+              false,
+              /* Nobody asked for the parent itself, so it stays out of request analytics */
+              { ...host, analyticsEngine: undefined },
+              language ?? undefined,
+              false
+            )
         );
-        replyParent = (parentThread.status as APIStatus | APIStatusTombstone | null) ?? null;
+        replyParent = (parentThread?.status as APIStatus | APIStatusTombstone | null) ?? null;
       } catch (error) {
         /* The parent only adds context, so the reply still embeds without it */
         console.error(

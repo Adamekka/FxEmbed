@@ -2,7 +2,7 @@ import { test, expect, vi } from 'vitest';
 import { app } from '../src/worker';
 import { botHeaders } from './helpers/data';
 import harness from './helpers/harness';
-import { decodeSnowcode } from '../src/helpers/snowcode';
+import { decodeSnowcode, encodeSnowcode } from '../src/helpers/snowcode';
 
 /* These tests cover the activity embed, which component embeds replace (see componentEmbed.test.ts) */
 vi.mock('../src/experiments', async importOriginal => {
@@ -269,36 +269,87 @@ const twitterProxyWithoutGrok = {
       : harness.TwitterProxy.fetch(request)
 };
 
-test('a Discord quote and the main post share the time spent on Polyglot and Workers AI', async () => {
+test('the main activity translation renders paragraph breaks and escapes markup', async () => {
+  const response = await app.request(
+    'https://fxtwitter.com/api/v1/statuses/' + encodeSnowcode({ i: '21', l: 'en', a: 1 }),
+    { headers: botHeaders },
+    {
+      TwitterProxy: twitterProxyWithoutGrok,
+      AI: {
+        run: async () => ({ choices: [{ message: { content: 'First.\n\n<Second>.' } }] })
+      }
+    }
+  );
+  const { content } = (await response.json()) as { content: string };
+  expect(content).toContain('First.<br>︀︀<br>︀︀&lt;Second&gt;.');
+  expect(content).toContain('ツイッターを始めたばかり');
+});
+
+test('a loaded reply parent keeps its original when its translation times out', async () => {
   let now = Date.now();
   const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
-  const polyglot = vi.fn(async () => {
-    now += 4500;
-    return Response.json({});
-  });
-  vi.stubGlobal('fetch', polyglot);
-  const run = vi.fn(async () => {
-    now += 4000;
-    return { choices: [{ message: { content: 'Übersetztes Zitat' } }] };
-  });
+  const stalled = Promise.withResolvers<never>();
+  const run = vi.fn(() => stalled.promise);
   try {
-    /* The Japanese quote uses up the time left after Polyglot. The English post still
-       embeds without starting a second round of translation requests. */
     const response = await app.request(
-      'https://o.fxtwitter.com/jack/status/23/de',
-      { headers: { 'User-Agent': 'Discordbot/2.0' } },
-      { AI: { run }, TwitterProxy: twitterProxyWithoutGrok }
+      'https://fxtwitter.com/api/v1/statuses/' + encodeSnowcode({ i: '991804', l: 'en', a: 1 }),
+      { headers: botHeaders },
+      {
+        AI: { run },
+        TwitterProxy: {
+          fetch: async (url: string) => {
+            const result = await twitterProxyWithoutGrok.fetch(url);
+            const variables = new URL(url).searchParams.get('variables');
+            // Leave just enough time to load the Japanese parent and start translating.
+            if (variables && JSON.parse(variables).tweetId === '991804') now += 8200;
+            return result;
+          }
+        }
+      }
     );
-    const description = ogDescription(await response.text());
-    expect(description).toContain('Übersetztes Zitat');
-    expect(description).toContain('just setting up my twttr');
-    expect(polyglot).toHaveBeenCalledOnce();
+    const { content } = (await response.json()) as { content: string };
     expect(run).toHaveBeenCalledOnce();
+    expect(content).toMatch(/^<blockquote>.*ツイッターを始めたばかり.*<\/blockquote>/);
+    expect(content).toContain('the first post in Japanese');
   } finally {
     clock.mockRestore();
-    vi.unstubAllGlobals();
+    stalled.reject(new Error('late translation failure'));
   }
 });
+
+test.each(['Discordbot/2.0', 'Mozilla/5.0 Gecko/20100101 Firefox/92.0'])(
+  'a quote and the main post share the time spent on Polyglot and Workers AI with %s',
+  async userAgent => {
+    let now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const polyglot = vi.fn(async () => {
+      now += 4500;
+      return Response.json({});
+    });
+    vi.stubGlobal('fetch', polyglot);
+    const run = vi.fn(async () => {
+      now += 3750;
+      return { choices: [{ message: { content: 'Übersetztes Zitat' } }] };
+    });
+    try {
+      /* The Japanese quote uses up the time left after Polyglot. The English post still
+       embeds without starting a second round of translation requests. */
+      const response = await app.request(
+        'https://o.fxtwitter.com/jack/status/23/de',
+        { headers: { 'User-Agent': userAgent } },
+        { AI: { run }, TwitterProxy: twitterProxyWithoutGrok }
+      );
+      const description = ogDescription(await response.text());
+      expect(description).toContain('Übersetztes Zitat');
+      expect(description).toContain('just setting up my twttr');
+      expect(polyglot).toHaveBeenCalledOnce();
+      expect(run).toHaveBeenCalledOnce();
+    } finally {
+      clock.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  }
+);
 
 test('Workers AI translates automatically and for a requested language', async () => {
   const run = vi.fn(async () => ({

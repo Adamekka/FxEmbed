@@ -11,7 +11,7 @@ import { trimTrailingSlash } from 'hono/trailing-slash';
 import { ContentfulStatusCode } from 'hono/utils/http-status';
 import { activityRequest } from './routes/activity';
 import { getBranding } from '../../helpers/branding';
-import { limitDiscordTranslations } from '../../helpers/translateAI';
+import { limitDiscordPreview } from '../../helpers/previewDeadline';
 import {
   profileFeedAtomTwitter,
   profileFeedRssTwitter,
@@ -71,7 +71,7 @@ twitter.use('*', (c, next) => {
   return next();
 });
 twitter.use(trimTrailingSlash());
-twitter.use(limitDiscordTranslations);
+twitter.use(limitDiscordPreview);
 twitter.get('/api/v1/statuses/:id', activityRequest);
 twitter.get('/:endpoint{status(es)?|article}/:id', twitterStatusRequest);
 twitter.get('/:endpoint{status(es)?|article}/:id/:language', twitterStatusRequest);

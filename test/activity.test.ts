@@ -1,6 +1,6 @@
 import { ActivityStatus } from '../src/types/types';
 import { app } from '../src/worker';
-import { expect, test } from 'vitest';
+import { expect, test, vi } from 'vitest';
 import harness from './helpers/harness';
 import { botHeaders, twitterBaseUrl } from './helpers/data';
 import { encodeSnowcode } from '../src/helpers/snowcode';
@@ -408,6 +408,57 @@ test('Status activity reply names the author when its parent cannot be loaded', 
   expect(response.content).toMatch(/replying to a post that is gone/);
   expect(response.content).not.toMatch(/<blockquote>/);
 });
+
+test.each([
+  { html: 0, activity: 8490, parentCalls: 1 },
+  { html: 0, activity: 8500, parentCalls: 0 },
+  { html: 2000, activity: 7490, parentCalls: 1 },
+  { html: 2000, activity: 7500, parentCalls: 0 }
+])(
+  'a reply survives a stalled parent after $html ms of HTML and $activity ms of activity work',
+  async ({ html, activity, parentCalls }) => {
+    let now = Date.now();
+    let elapsed = html;
+    const clock = vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const fetchTweet = harness.TwitterProxy.fetch;
+    const parent = Promise.withResolvers<void>();
+    const fetchParent = vi.fn(() => parent.promise);
+    const proxy = vi.spyOn(harness.TwitterProxy, 'fetch').mockImplementation(async url => {
+      // X can try several queries for the reply before it looks up the parent.
+      const variables = JSON.parse(new URL(url).searchParams.get('variables')!);
+      const id = variables.tweetId ?? variables.rest_ids?.[0] ?? variables.tweetIds?.[0];
+      if (id === '20') await fetchParent();
+      const response = await fetchTweet(url);
+      if (variables.tweetId === '991800') now += elapsed;
+      return response;
+    });
+    try {
+      const page = await app.request(
+        'https://fxtwitter.com/jack/status/991800',
+        { headers: botHeaders },
+        harness
+      );
+      const snowcode = (await page.text()).match(/\/statuses\/(\d+)/)?.[1];
+      expect(snowcode).toBeTruthy();
+      elapsed = activity;
+      const result = await app.request(
+        `https://fxtwitter.com/api/v1/statuses/${snowcode}`,
+        { headers: botHeaders },
+        harness
+      );
+      const response = (await result.json()) as ActivityStatus;
+      expect(response.content).toContain('@jack</a></sub>');
+      expect(response.content).toContain('welcome to the site');
+      expect(response.content).not.toContain('<blockquote>');
+      expect(fetchParent).toHaveBeenCalledTimes(parentCalls);
+    } finally {
+      clock.mockRestore();
+      proxy.mockRestore();
+      // Let the in-flight request finish after the author-only preview was returned.
+      parent.resolve();
+    }
+  }
+);
 
 test('Status activity reply to an unavailable post says why it is gone', async () => {
   const response = await twitterActivity('991802');

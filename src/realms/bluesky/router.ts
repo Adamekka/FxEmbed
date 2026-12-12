@@ -6,6 +6,7 @@ import { versionRoute } from '../common/version';
 import { genericBlueskyRedirect } from './routes/redirects';
 import { activityRequest } from './routes/activity';
 import { getBranding } from '../../helpers/branding';
+import { limitDiscordPreview } from '../../helpers/previewDeadline';
 import {
   profileFeedAtomBluesky,
   profileFeedRssBluesky,
@@ -16,6 +17,7 @@ import {
 export const bluesky = new Hono();
 
 bluesky.use(trimTrailingSlash());
+bluesky.use(limitDiscordPreview);
 bluesky.get('/owoembed', oembed);
 bluesky.get('/api/v1/statuses/:snowcode', activityRequest);
 bluesky.get('/:prefix/:handle/post/:id', blueskyStatusRequest);

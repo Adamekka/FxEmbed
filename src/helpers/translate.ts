@@ -2,7 +2,8 @@ import { Context } from 'hono';
 import type { APIMastodonStatus, APITwitterStatus } from '../realms/api/schemas';
 import { Constants } from '../constants';
 import { normalizeLanguage } from './language';
-import { translationTimeout } from './translateAI';
+import { TRANSLATION_TIMEOUT_MS } from './translateAI';
+import { previewTimeLeft } from './previewDeadline';
 
 const getDomain = (): string | null => {
   const polyglotDomains: string[] = Constants.POLYGLOT_DOMAIN_LIST;
@@ -26,8 +27,11 @@ export const translateStatus = async (
   if (!domain) {
     return null;
   }
-  const timeout = translationTimeout(c);
-  if (timeout === 0) return null;
+  const timeout = Math.min(TRANSLATION_TIMEOUT_MS, previewTimeLeft(c, 'translation'));
+  if (timeout === 0) {
+    console.warn('Skipping Polyglot because the Discord preview deadline has elapsed');
+    return null;
+  }
   try {
     const response = await fetch(`https://${domain}/translate`, {
       method: 'POST',

@@ -1,6 +1,7 @@
 import { MiddlewareHandler } from 'hono';
 import { TWITTER_RELAY_HEADER } from '@fxembed/atmosphere/providers/twitter/relay';
 import { Constants } from './constants';
+import { isDiscordPreview } from './helpers/previewDeadline';
 import {} from 'hono';
 
 /* Wrapper to handle caching */
@@ -17,7 +18,7 @@ export const cacheMiddleware = (): MiddlewareHandler => async (c, next) => {
   }
 
   // Disable caching for Discord for now because of https://github.com/FxEmbed/FxEmbed/issues/2025
-  if (userAgent.includes('Discordbot') || userAgent.includes('Firefox/92')) {
+  if (isDiscordPreview(userAgent)) {
     return await next();
   }
 

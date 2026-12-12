@@ -25,6 +25,7 @@ import { constructBlueskyThread } from '@fxembed/atmosphere/providers/bluesky/co
 import { blueskyBuildHostFromContext } from '../providers/bluesky/build-host-adapter';
 import { DataProvider } from '../enum';
 import { encodeSnowcode } from '../helpers/snowcode';
+import { activityBudget } from '../helpers/previewDeadline';
 import { getBranding } from '../helpers/branding';
 import type { APIStatusTombstone, APITwitterStatus } from '../realms/api/schemas';
 import type { APIStatus, SocialThread } from '../types/apiStatus';
@@ -999,6 +1000,7 @@ export const handleStatus = async (
   if (useActivity) {
     const data: {
       i: string;
+      b?: number;
       l?: string;
       a?: number;
       h?: string;
@@ -1007,7 +1009,8 @@ export const handleStatus = async (
       m?: number;
       n?: number;
     } = {
-      i: statusId
+      i: statusId,
+      ...activityBudget(c)
     };
     /* Convert necessary flags into snowcode data. A language from the link also picks the labels'
        language, so it goes along whenever it differs from the post's. */

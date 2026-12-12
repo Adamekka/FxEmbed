@@ -1,33 +1,13 @@
-import type { Context, MiddlewareHandler } from 'hono';
+import type { Context } from 'hono';
 import type { APIMastodonStatus, APITwitterStatus } from '../realms/api/schemas';
 import i18next from 'i18next';
 import { normalizeLanguage } from './language';
+import { previewTimeLeft, waitForPreviewData } from './previewDeadline';
 
 /* A 1,369-character Chinese post took Gemma 23s, but its paragraphs in parallel took 6.5s.
    Short posts and Polyglot keep the five-second limit. */
 const PARALLEL_TRANSLATION_TIMEOUT_MS = 7500;
-const discordDeadlines = new WeakMap<Context, number>();
-
-/* Discord gives the complete preview 10s. Reserve 1.5s for the initial HTML or media.
-   The X embed router runs before any lookups, including those for quotes and parents,
-   and is separate from the JSON APIs that can translate whole threads. */
-export const limitDiscordTranslations: MiddlewareHandler = (c, next) => {
-  if (c.req.header('User-Agent')?.includes('Discordbot')) {
-    discordDeadlines.set(c, Date.now() + 8500);
-  }
-  return next();
-};
-
-export const translationTimeout = (c: Context, limit = 5000) => {
-  const end = discordDeadlines.get(c);
-  if (end === undefined) return limit;
-  const remaining = end - Date.now();
-  if (remaining <= 0) {
-    console.warn('Skipping translation because the Discord preview deadline has elapsed');
-    return 0;
-  }
-  return Math.min(limit, remaining);
-};
+export const TRANSLATION_TIMEOUT_MS = 5000;
 
 /* UTF-8 bytes approximate translation work better than character counts across scripts.
    Aim for about 230 Chinese characters and cap requests even for very long notes. */
@@ -145,11 +125,14 @@ export const translateStatusAI = async (
 ): Promise<CFAITranslation | null> => {
   const language = normalizeLanguage(_language);
   const parts = translationParts(status.text);
-  const timeout =
-    parts.length > 1
-      ? translationTimeout(c, PARALLEL_TRANSLATION_TIMEOUT_MS)
-      : translationTimeout(c);
-  if (timeout === 0) return null;
+  const remaining = previewTimeLeft(c, 'translation');
+  // Only extend the wait inside a bounded Discord preview. API threads can translate many posts.
+  const timeout = Math.min(
+    remaining,
+    parts.length > 1 && Number.isFinite(remaining)
+      ? PARALLEL_TRANSLATION_TIMEOUT_MS
+      : TRANSLATION_TIMEOUT_MS
+  );
   let finished = false;
   const translatePart = async (part: string) => {
     const text = part.trim();
@@ -176,13 +159,11 @@ export const translateStatusAI = async (
   };
 
   /* All parts and their fallbacks share one deadline. A partial translation would look complete. */
-  const deadline = Promise.withResolvers<never>();
-  const timer = setTimeout(
-    () => deadline.reject(new Error(`Workers AI took longer than ${timeout}ms`)),
-    timeout
-  );
   try {
-    const results = await Promise.race([Promise.all(parts.map(translatePart)), deadline.promise]);
+    const results = await waitForPreviewData('Workers AI translation', timeout, () =>
+      Promise.all(parts.map(translatePart))
+    );
+    if (results === null) return null;
     const translated = results.map((result, index) => {
       if (index === results.length - 1) return result.trim();
       /* Restore line breaks and indentation on both sides of the split. Chinese sentences
@@ -200,6 +181,5 @@ export const translateStatusAI = async (
     return null;
   } finally {
     finished = true;
-    clearTimeout(timer);
   }
 };
