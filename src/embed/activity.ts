@@ -500,11 +500,7 @@ export const handleActivity = async (
       c,
       automaticTranslation ? 'automatic' : 'requested'
     );
-    thread = await constructTwitterThread(statusId, false, host, language ?? undefined, false);
-    const replyingTo =
-      thread.status && !isTombstone(thread.status) ? thread.status.replying_to : null;
-    /* X returns a reply without its parent, so the parent takes a lookup of its own */
-    if (replyingTo) {
+    const loadParent = async (id: string) => {
       try {
         /* Bound the whole lookup, including X retries and any translation. If it runs
            out of time, the existing author link still gives the reply context. */
@@ -513,22 +509,39 @@ export const handleActivity = async (
           previewTimeLeft(c, 'parent'),
           () =>
             constructTwitterThread(
-              replyingTo.status,
+              id,
               false,
               /* Nobody asked for the parent itself, so it stays out of request analytics */
-              { ...host, analyticsEngine: undefined },
+              { ...host, analyticsEngine: undefined, omitQuotes: true },
               language ?? undefined,
               false
             )
         );
-        replyParent = (parentThread?.status as APIStatus | APIStatusTombstone | null) ?? null;
+        return (parentThread?.status as APIStatus | APIStatusTombstone | null) ?? null;
       } catch (error) {
         /* The parent only adds context, so the reply still embeds without it */
-        console.error(
-          `Reply parent ${replyingTo.status} of ${statusId} could not be loaded`,
-          error
-        );
+        console.error('Reply parent lookup failed', error);
+        return null;
       }
+    };
+
+    // Both X and a relay can identify the parent. Fetch each ID once and use only
+    // the one on the final reply. The parent lookup has no callback of its own.
+    const parents = new Map<string, ReturnType<typeof loadParent>>();
+    thread = await constructTwitterThread(
+      statusId,
+      false,
+      host,
+      language ?? undefined,
+      false,
+      id => {
+        if (!parents.has(id)) parents.set(id, loadParent(id));
+      }
+    );
+    const replyingTo =
+      thread.status && !isTombstone(thread.status) ? thread.status.replying_to : null;
+    if (replyingTo) {
+      replyParent = await (parents.get(replyingTo.status) ?? loadParent(replyingTo.status));
     }
   } else if (provider === DataProvider.Bluesky) {
     const replyParentOut: { status: APIBlueskyStatus | APIStatusTombstone | null } = {

@@ -5,6 +5,7 @@ import type { TwitterBuildHost } from '@fxembed/atmosphere/providers/twitter/bui
 import { app } from '../src/worker';
 import { initCredentials } from '../src/providers/twitter/proxy/credentials';
 import { Strings } from '../src/strings';
+import { encodeSnowcode } from '../src/helpers/snowcode';
 import { botHeaders } from './helpers/data';
 import {
   getTwitterProviderEnv,
@@ -19,6 +20,8 @@ import {
 import type { APITwitterStatus } from '@fxembed/atmosphere/types/api-schemas';
 import type { SocialThread } from '@fxembed/atmosphere/types/api-status';
 import fixture from './mocks/TweetResultByRestId/20.json';
+import japaneseParent from './mocks/TweetResultByRestId/21.json';
+import replyFixture from './mocks/TweetResultByRestId/991804.json';
 import youtubeFixture from './mocks/TweetResultByRestId/22.json';
 import relayedStatusFixture from './mocks/relay/status-20.json';
 import relayedThreadFixture from './mocks/relay/thread-20.json';
@@ -46,7 +49,7 @@ const stubGuestApi = (respond: (url: URL, init: RequestInit | undefined) => unkn
         return new Response(JSON.stringify({ guest_token: '1' }));
       }
       graphqlUrls.push(url);
-      const answer = respond(url, init);
+      const answer = await respond(url, init);
       return answer instanceof Response ? answer : new Response(JSON.stringify(answer));
     })
   );
@@ -1693,6 +1696,188 @@ test('a credential key that cannot decrypt the bundle is tried and reported once
     process.env.CREDENTIALS_IV = CREDENTIALS_IV;
   }
 });
+
+test.each(['guest', 'hidden post', 'hidden quote'])(
+  'Discord translates a Japanese reply and its parent within one preview deadline (%s)',
+  async source => {
+    const reply = structuredClone(replyFixture);
+    const legacy = reply.data.tweetResult.result.legacy;
+    legacy.lang = 'ja';
+    legacy.full_text = 'チルノが1番好きです！！';
+    legacy.display_text_range = [0, legacy.full_text.length];
+    // The preview stops at the immediate parent even if it is itself a reply.
+    const parent = structuredClone(japaneseParent);
+    Object.assign(parent.data.tweetResult.result.legacy, {
+      in_reply_to_screen_name: 'jack',
+      in_reply_to_status_id_str: '20'
+    });
+    if (source !== 'guest') setTwitterProviderEnv({ relayApiRoot: 'https://relay.test' });
+    if (source === 'hidden quote') {
+      // Only the relay has enough reply metadata to identify the parent for display.
+      Object.assign(legacy, { in_reply_to_status_id_str: undefined, quoted_status_id_str: '22' });
+      Object.assign(reply.data.tweetResult.result, {
+        quoted_status_result: guestPostWithHiddenQuote.data.tweetResult.result.quoted_status_result
+      });
+    }
+    const lookups: string[] = [];
+    stubGuestApi(url => {
+      if (url.hostname === 'gif.fxtwitter.com') return new Response(null, { status: 404 });
+      if (url.hostname === 'relay.test') {
+        return {
+          ...relayedThread,
+          status: {
+            ...relayedThread.status,
+            id: '991804',
+            text: legacy.full_text,
+            lang: legacy.lang,
+            quote: source === 'hidden quote' ? { ...relayedThread.status, id: '22' } : undefined,
+            replying_to: { screen_name: 'jack', status: '21' }
+          }
+        };
+      }
+      const { tweetId } = JSON.parse(url.searchParams.get('variables')!);
+      lookups.push(tweetId);
+      if (tweetId === '991804') return source === 'hidden post' ? guestTombstone : reply;
+      return tweetId === '21' ? parent : fixture;
+    });
+    const page = await requestWithoutAccountProxy('https://fxtwitter.com/jack/status/991804?s=46');
+    const snowcode = (await page.text()).match(/\/statuses\/(\d+)/)?.[1];
+    expect(snowcode).toBeTruthy();
+
+    // Each translation fits on its own, but together they'd take 9s of an 8.5s preview.
+    vi.useFakeTimers();
+    const run = vi.fn(async (_model: string, input: { messages: { content: string }[] }) => {
+      await new Promise(resolve => setTimeout(resolve, 4500));
+      const content =
+        input.messages[1].content === legacy.full_text
+          ? 'Cirno is my favorite!!'
+          : 'Just started using Twitter';
+      return { choices: [{ message: { content } }] };
+    });
+    const response = requestWithoutAccountProxy(
+      `https://fxtwitter.com/api/v1/statuses/${snowcode}`,
+      {
+        AI: { run }
+      }
+    );
+    await vi.waitFor(() => expect(run).toHaveBeenCalledTimes(2));
+    await vi.advanceTimersByTimeAsync(4500);
+    const { content } = (await (await response).json()) as { content: string };
+    expect(lookups).toEqual(['991804', '991804', '21']);
+    expect(content).toMatch(
+      /^<blockquote>.*Just started using Twitter.*ツイッターを始めたばかり.*<\/blockquote>/
+    );
+    expect(content).toContain('Cirno is my favorite!!');
+    expect(content).toContain(legacy.full_text);
+  }
+);
+
+test.each([
+  { source: 'visible quote', requested: false, relayCalls: 0 },
+  { source: 'hidden quote', requested: false, relayCalls: 0 },
+  { source: 'hidden parent', requested: false, relayCalls: 1 },
+  { source: 'hidden quote', requested: true, relayCalls: 1 }
+])(
+  'Discord translates only the parent text it displays ($source, requested=$requested)',
+  async ({ source, requested, relayCalls }) => {
+    setTwitterProviderEnv({ relayApiRoot: 'https://relay.test' });
+    const parent = structuredClone(japaneseParent);
+    const text = parent.data.tweetResult.result.legacy.full_text;
+    Object.assign(parent.data.tweetResult.result.legacy, { quoted_status_id_str: '22' });
+    Object.assign(parent.data.tweetResult.result, {
+      quoted_status_result:
+        source === 'hidden quote'
+          ? guestTombstone.data.tweetResult
+          : youtubeFixture.data.tweetResult
+    });
+    const urls = stubGuestApi(url => {
+      if (url.hostname === 'relay.test') {
+        return {
+          ...relayedThread,
+          status: {
+            ...relayedThread.status,
+            id: '21',
+            lang: 'ja',
+            text,
+            translation: {
+              text: 'Gerade erst mit Twitter angefangen',
+              source_lang: 'ja',
+              source_lang_en: 'Japanese',
+              target_lang: 'de',
+              provider: 'grok'
+            },
+            quote: { ...relayedThread.status, id: '22', lang: 'ja', text: '引用されたポスト' }
+          }
+        };
+      }
+      if (!url.searchParams.has('variables')) return new Response(null, { status: 404 });
+      if (JSON.parse(url.searchParams.get('variables')!).tweetId === '991804') return replyFixture;
+      return source === 'hidden parent' ? guestTombstone : parent;
+    });
+    // For an explicit language the relay may be the instance's only translator.
+    const run = vi.fn(workersAI.AI.run);
+    const code = encodeSnowcode({ i: '991804', ...(requested ? { l: 'de' } : { l: 'en', a: 1 }) });
+    const response = await requestWithoutAccountProxy(
+      `https://fxtwitter.com/api/v1/statuses/${code}`,
+      requested ? {} : { AI: { run } }
+    );
+    const { content } = (await response.json()) as { content: string };
+    const relays = urls.filter(url => url.hostname === 'relay.test');
+    expect(relays).toHaveLength(relayCalls);
+    if (requested) expect(relays[0].searchParams.get('lang')).toBe('de');
+    expect(content).toContain(
+      requested ? 'Gerade erst mit Twitter angefangen' : 'Just started using Twitter'
+    );
+    expect(content).toContain(text);
+    expect(content).not.toContain('引用されたポスト');
+    expect(run).toHaveBeenCalledTimes(requested ? 0 : 1);
+  }
+);
+
+test.each(['jack', undefined])(
+  'Discord translates the parent while a hidden quote waits for the relay (guest handle %s)',
+  async handle => {
+    setTwitterProviderEnv({ relayApiRoot: 'https://relay.test' });
+    const reply = structuredClone(guestPostWithHiddenQuote);
+    Object.assign(reply.data.tweetResult.result.legacy, {
+      in_reply_to_screen_name: handle,
+      in_reply_to_status_id_str: '21',
+      quoted_status_id_str: '22'
+    });
+    const relay = Promise.withResolvers<Response>();
+    const urls = stubGuestApi(url => {
+      if (url.hostname === 'gif.fxtwitter.com') return new Response(null, { status: 404 });
+      if (url.hostname === 'relay.test') return relay.promise;
+      return JSON.parse(url.searchParams.get('variables')!).tweetId === '20'
+        ? reply
+        : japaneseParent;
+    });
+    const run = vi.fn(workersAI.AI.run);
+    const code = encodeSnowcode({ i: '20', l: 'en', a: 1 });
+    const response = requestWithoutAccountProxy(`https://fxtwitter.com/api/v1/statuses/${code}`, {
+      AI: { run }
+    });
+    try {
+      await vi.waitFor(() => expect(run).toHaveBeenCalledOnce());
+      expect(urls.some(url => url.hostname === 'relay.test')).toBe(true);
+    } finally {
+      relay.resolve(
+        Response.json({
+          ...relayedThread,
+          status: {
+            ...relayedThread.status,
+            quote: { ...relayedThread.status, id: '22', text: 'the hidden quote' },
+            replying_to: { screen_name: 'jack', status: '21' }
+          }
+        })
+      );
+    }
+    const { content } = (await (await response).json()) as { content: string };
+    expect(content).toContain('Just started using Twitter');
+    expect(content).toContain('the hidden quote');
+    expect(run).toHaveBeenCalledOnce();
+  }
+);
 
 test('an automatic translation does not ask the relay to translate', async () => {
   setTwitterProviderEnv({ relayApiRoot: 'https://relay.test' });

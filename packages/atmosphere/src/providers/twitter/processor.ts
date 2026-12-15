@@ -106,19 +106,22 @@ function birdwatchEntitiesToFacets(entities: BirdwatchEntity[], noteText: string
 }
 
 /** TweetDetail includes `legacy.in_reply_to_screen_name`; ConversationTimeline uses `reply_to_user_results` only. */
-function replyTargetScreenNameFromGraphQL(status: GraphQLTwitterStatus): string | undefined {
-  const fromLegacy = status.legacy?.in_reply_to_screen_name;
+export function replyTargetFromGraphQL(status: GraphQLTwitterStatus) {
+  // Prefetch reads the reply before the visibility wrapper has been merged into the tweet.
+  const legacy = status.legacy ?? status.tweet?.legacy;
+  const replyStatusId = legacy?.in_reply_to_status_id_str;
+  const fromLegacy = legacy?.in_reply_to_screen_name;
   if (typeof fromLegacy === 'string' && fromLegacy.length > 0) {
-    return fromLegacy;
+    return { replyStatusId, replyScreenName: fromLegacy };
   }
-  const user = status.reply_to_user_results?.result;
+  const user = (status.reply_to_user_results ?? status.tweet?.reply_to_user_results)?.result;
   if (user?.__typename === 'User') {
     const sn = user.core?.screen_name ?? user.legacy?.screen_name;
     if (typeof sn === 'string' && sn.length > 0) {
-      return sn;
+      return { replyStatusId, replyScreenName: sn };
     }
   }
-  return undefined;
+  return { replyStatusId, replyScreenName: undefined };
 }
 
 /** Display name for the replied-to author when GraphQL includes `reply_to_user_results` (User). */
@@ -759,8 +762,7 @@ export const buildAPITwitterStatus = async (
     }
   }
 
-  const replyScreenName = replyTargetScreenNameFromGraphQL(status);
-  const replyStatusId = status.legacy?.in_reply_to_status_id_str;
+  const { replyScreenName, replyStatusId } = replyTargetFromGraphQL(status);
 
   if (legacyAPI) {
     // @ts-expect-error Use replying_to string for legacy API
@@ -782,7 +784,7 @@ export const buildAPITwitterStatus = async (
 
   apiStatus.media = {};
 
-  const quote = quoteGraphql(status);
+  const quote = host.omitQuotes ? undefined : quoteGraphql(status);
   if (quote) {
     const unwrapped = unwrapQuoteGraphql(quote) as Record<string, unknown>;
     const isEmptyUnwrapped =

@@ -16,6 +16,9 @@ export type TwitterBuildHost = {
       quote, with X's own translations or Workers AI but never Polyglot, and don't ask a relay to
       translate. */
   automaticTranslation: boolean;
+  /** Reply previews show only the parent's own text. Fetching or translating its quote
+      can exhaust the deadline before the parent itself gets translated. */
+  omitQuotes?: boolean;
   t: (key: string, options?: { lng?: string; [k: string]: unknown }) => string;
   translatePolyglot?: (
     status: APITwitterStatus,

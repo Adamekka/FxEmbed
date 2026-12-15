@@ -8,6 +8,7 @@ import { isTombstone, stripTombstones } from '../../helpers/tombstone.js';
 import {
   buildAPITwitterStatus,
   quoteGraphql,
+  replyTargetFromGraphQL,
   repostedOriginal,
   translateWithWorkersAI,
   twitterTweetTombstoneFromGraphQL,
@@ -987,7 +988,8 @@ export const constructTwitterThread = async (
   processThread = false,
   host: TwitterBuildHost,
   language: string | undefined,
-  legacyAPI = false
+  legacyAPI = false,
+  prefetchReplyParent?: (parentId: string) => void
 ): Promise<SocialThread> => {
   if (!isTwitterNumericStatusId(id)) {
     writeDataPoint(host, language, null, '404');
@@ -1032,6 +1034,14 @@ export const constructTwitterThread = async (
     );
   };
 
+  // Only the focal post supplies a parent. Start before a quote relay, community
+  // note links or translation can spend the time left for the parent.
+  const prefetchParent = (focal: GraphQLTwitterStatus, canRecoverHandle = false) => {
+    if (!prefetchReplyParent) return;
+    const { replyScreenName, replyStatusId } = replyTargetFromGraphQL(focal);
+    if (replyStatusId && (replyScreenName || canRecoverHandle)) prefetchReplyParent(replyStatusId);
+  };
+
   if (response && response.data && !triedTweetDetail) {
     const result = getResultFromResponse(response);
 
@@ -1071,21 +1081,28 @@ export const constructTwitterThread = async (
           repostLegacy?.retweeted_status_results?.rest_id ??
           repostLegacy?.retweeted_status_id_str);
     const isPostHidden = isHiddenFromGuests(shown);
-    const isQuoteHidden = isHiddenFromGuests(unwrapQuoteGraphql(quoteGraphql(shown)));
+    // A relay recovering a hidden quote can also supply an explicitly requested
+    // translation of the post itself. Automatic translation always happens locally.
+    const relayLanguage = host.automaticTranslation ? undefined : language;
+    const isQuoteHidden =
+      (!host.omitQuotes || relayLanguage !== undefined) &&
+      isHiddenFromGuests(unwrapQuoteGraphql(quoteGraphql(shown)));
     /* When only the quote was hidden, the guest answer already has the post; the relay's is only
        better if it actually shows that same quote. X names the quoted post in the legacy fields (a
        hidden quote's own node has no id), and a quote that can't be matched isn't taken, so the
        relay isn't asked for one. A relayed post's id is always numeric, so nothing else can match. */
     const namedQuoteId = (shown.legacy ?? shown.tweet?.legacy)?.quoted_status_id_str;
     const hiddenQuoteId = /^\d+$/.test(namedQuoteId ?? '') ? namedQuoteId : undefined;
-    if (
+    const shouldRelay =
       relayApiRoot !== null &&
       shownId !== undefined &&
       !legacyAPI &&
       host.request?.isRelayRequest !== true &&
       (isPostHidden || (isQuoteHidden && hiddenQuoteId !== undefined)) &&
-      !hasAccounts
-    ) {
+      !hasAccounts;
+    // The guest may already know the parent ID while only the relay knows its handle.
+    if (!isPostHidden) prefetchParent(shown, shouldRelay);
+    if (shouldRelay) {
       try {
         const relayed = await fetchRelayedTwitterThread(
           relayApiRoot,
@@ -1093,9 +1110,7 @@ export const constructTwitterThread = async (
           id,
           shownId,
           processThread,
-          /* The relay would translate with every translator it has, Workers AI included, so an
-             automatic translation leaves the relayed post untranslated */
-          host.automaticTranslation ? undefined : language
+          relayLanguage
         );
         // The relay only answers with a found post, which is an X post here.
         const relayedStatus = relayed?.status as APITwitterStatus | undefined;
@@ -1106,6 +1121,12 @@ export const constructTwitterThread = async (
             !isTombstone(relayedQuote) &&
             relayedQuote.id === hiddenQuoteId);
         if (relayed !== null && relayedStatus && showsWhatWasHidden) {
+          // Even a visible reply can be missing its parent's handle until the relay answers.
+          if (relayedStatus.replying_to) {
+            prefetchReplyParent?.(relayedStatus.replying_to.status);
+          }
+          // A relay returns the entire post even when the preview omits quotes.
+          if (host.omitQuotes) delete relayedStatus.quote;
           const localized = await localizeRelayedMedia(relayed, host);
           /* Unless a translation was requested, the relay wasn't asked for one (see above), but may
              have translated anyway: with translators an automatic translation mustn't use, or for a
@@ -1287,6 +1308,7 @@ export const constructTwitterThread = async (
   }
 
   const originalStatus = originalPiece as GraphQLTwitterStatus;
+  prefetchParent(repostedOriginal(originalStatus) ?? originalStatus);
   const builtFocal = await buildAPITwitterStatus(host, originalStatus, language, null, legacyAPI);
 
   if ((builtFocal as FetchResults)?.status === 401) {
