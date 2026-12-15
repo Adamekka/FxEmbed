@@ -13,6 +13,7 @@
   "videoAltTextUnavailable": "Videoclipul lui {author}. Text alternativ indisponibil.",
   "gifAltTextUnavailable": "GIF-ul lui {author}. Text alternativ indisponibil.",
   "ivOriginalText": "Textul original",
+  "replyOriginals": "Textele originale ({language})",
   "ivViewOriginal": "Vezi șirul complet",
   "ivAboutAuthor": "Despre autor",
   "ivProfileFollowing": "{numFollowing, plural,\nother {Urmărește}\n}",

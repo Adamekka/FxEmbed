@@ -13,6 +13,7 @@
   "videoAltTextUnavailable": "{author}'s video. Alt tekst niet beschikbaar.",
   "gifAltTextUnavailable": "{author}'s GIF. Alt tekst niet beschikbaar.",
   "ivOriginalText": "Originele tekst",
+  "replyOriginals": "Originele berichten ({language})",
   "ivViewOriginal": "Bekijk volledige discussie",
   "ivAboutAuthor": "Over auteur",
   "ivProfileFollowing": "{numFollowing, plural,\none {Volgend}\nother {Volgend}\n}",

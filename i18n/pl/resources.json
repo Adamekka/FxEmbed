@@ -13,6 +13,7 @@
   "videoAltTextUnavailable": "Wideo {author}. Tekst alternatywny nie jest dostępny.",
   "gifAltTextUnavailable": "GIF {author}. Tekst alternatywny nie jest dostępny.",
   "ivOriginalText": "Oryginalny tekst",
+  "replyOriginals": "Oryginały ({language})",
   "ivViewOriginal": "Zobacz pełny wątek",
   "ivAboutAuthor": "O autorze",
   "ivProfileFollowing": "{numFollowing, plural,\none {obserwowany}\nother {obserwowanych}\n}",

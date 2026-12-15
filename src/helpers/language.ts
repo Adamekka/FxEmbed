@@ -11,6 +11,24 @@ export {
   translationDestinationMatches
 } from '@fxembed/atmosphere/helpers';
 
+const standaloneLanguageName = (code: string, locale: string): string => {
+  try {
+    return new Intl.DisplayNames([locale], { type: 'language' }).of(code) ?? code;
+  } catch {
+    // Keep an unfamiliar translator code readable even when the runtime rejects it.
+    return code;
+  }
+};
+
+export const replyOriginalsLabel = (sourceLanguage: string): string => {
+  // Some language_* strings are inflected for "translated from". A heading needs the standalone name.
+  const language = standaloneLanguageName(
+    sourceLanguage,
+    i18next.resolvedLanguage ?? i18next.language
+  );
+  return i18next.t('replyOriginals').format({ language });
+};
+
 /**
  * "Translated from {language}" in the current i18next language. Translators report codes like
  * `pt-br` or `zh-cn`, while the resources name `language_pt` and `language_zh-CN`, so this tries
@@ -22,16 +40,7 @@ export const translatedFromLabel = (sourceLanguage: string): string => {
   const key = [code, region ? `${base}-${region.toUpperCase()}` : null, base]
     .map(candidate => (candidate ? `language_${candidate}` : null))
     .find(candidate => candidate !== null && i18next.exists(candidate));
-  let name = code;
-  if (key) {
-    name = i18next.t(key);
-  } else {
-    try {
-      name = new Intl.DisplayNames([i18next.language], { type: 'language' }).of(code) ?? code;
-    } catch {
-      /* Not a code the runtime knows either, so show it as reported */
-    }
-  }
+  const name = key ? i18next.t(key) : standaloneLanguageName(code, i18next.language);
   return i18next.t('translatedFrom').format({ language: name });
 };
 

@@ -13,7 +13,7 @@ https://fixupx.com/user/status/123456789/es
 https://fxbsky.app/profile/user.bsky.social/post/abc123/en
 ```
 
-The embed will display both the original text and the translation.
+The embed displays both the original text and the translation. When Discord shows a reply and the post it answers translated from the same language, it puts the translations together and lists both originals below by author. If the languages differ or only one post has a translation, each translation stays with its original.
 
 <img
   src="/guide/readme/translate.png"
@@ -34,3 +34,5 @@ Workers AI splits long posts at paragraphs or sentences and translates up to eig
 A sentence break after an abbreviation can lose context. Splitting at arbitrary positions would risk breaking words or links, so Workers AI sticks to paragraph and sentence boundaries.
 
 On Discord, the post, its quote and the post it replies to share one time limit. A slow translation of a quote can leave too little time to translate the main post.
+
+If one post uses an older language code and the other uses its modern equivalent, such as `iw` and `he` for Hebrew, Discord may show separate labels. Both translations remain visible, so the preview uses the same language codes as the translation service without extra rules for legacy codes.

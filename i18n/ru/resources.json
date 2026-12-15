@@ -13,6 +13,7 @@
   "videoAltTextUnavailable": "Видео пользователя {author}. Описание не предоставлено.",
   "gifAltTextUnavailable": "GIF-анимация пользователя {author}. Описание не предоставлено.",
   "ivOriginalText": "Исходный текст",
+  "replyOriginals": "Оригиналы ({language})",
   "ivViewOriginal": "Просмотреть всю ветку",
   "ivAboutAuthor": "Об авторе",
   "ivProfileFollowing": "{numFollowing, plural,\none {подписка}\nfew {подписки}\nmany {подписок}\nother {подписки}\n}",

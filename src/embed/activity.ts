@@ -20,7 +20,14 @@ import translationResources from '../../i18n/resources';
 import { Experiment, experimentCheck } from '../experiments';
 import { Context } from 'hono';
 import { shouldTranscodeGif } from '../helpers/giftranscode';
-import { hasShownTranslation, labelLanguage, translatedFromLabel } from '../helpers/language';
+import {
+  hasShownTranslation,
+  isTranslatableLanguageCode,
+  labelLanguage,
+  normalizeLanguage,
+  replyOriginalsLabel,
+  translatedFromLabel
+} from '../helpers/language';
 import { constructTikTokVideo } from '@fxembed/atmosphere/providers/tiktok/conversation';
 import { constructInstagramPost } from '@fxembed/atmosphere/providers/instagram/post';
 import {
@@ -171,6 +178,27 @@ const nestedPostBody = (post: APIStatus, fitText: (text: string) => string): str
     : toHtml(post.text);
 };
 
+/* Links and mentions are linkified after shortening, so one cut in the middle would point
+   somewhere else; it's dropped instead */
+const fitReplyParentText = (text: string) => {
+  if (text.length <= REPLY_PARENT_MAX_LENGTH) return text;
+  const cut = truncateWithEllipsis(text, REPLY_PARENT_MAX_LENGTH).slice(0, -1);
+  /* A token running up to the cut was cut inside when the next character would have continued it */
+  const next = text.charAt(cut.length);
+  const url = cut.match(new RegExp(String.raw`https?:\/\/${URL_PATH_CHARS}*$`))?.[0];
+  const name = cut.match(new RegExp(`[@#]${NAME_CHARS}*$`))?.[0];
+  const cutToken =
+    url !== undefined && new RegExp(URL_PATH_CHARS).test(next)
+      ? url
+      : name !== undefined && new RegExp(NAME_CHARS).test(next)
+        ? name
+        : '';
+  return `${cut.slice(0, cut.length - cutToken.length).trimEnd()}…`;
+};
+
+const replyParentHeader = (parent: APIStatus) =>
+  `↩ <a href="${parent.url}">${escapeAngleBrackets(parent.author.name ?? '')}</a> (<a href="${parent.author.url}">@${parent.author.screen_name}</a>)`;
+
 /* The post a reply answers, quoted above it. Without the parent, only its author is named. */
 const replyParentHtml = (
   replyingTo: NonNullable<APIStatus['replying_to']>,
@@ -183,26 +211,8 @@ const replyParentHtml = (
     const header = `↩ <a href="${replyingTo.url ?? replyingTo.profile_url}">${escapeAngleBrackets(formatReplyingToAuthorLabel(replyingTo))}</a>`;
     return `<blockquote><b>${header}</b><br><i>${tombstoneMessageForReason(parent.reason)}</i></blockquote>`;
   }
-  /* Links and mentions are linkified after shortening, so one cut in the middle would point
-     somewhere else; it's dropped instead */
-  const fitText = (text: string) => {
-    if (text.length <= REPLY_PARENT_MAX_LENGTH) return text;
-    const cut = truncateWithEllipsis(text, REPLY_PARENT_MAX_LENGTH).slice(0, -1);
-    /* A token running up to the cut was cut inside when the next character would have continued it */
-    const next = text.charAt(cut.length);
-    const url = cut.match(new RegExp(String.raw`https?:\/\/${URL_PATH_CHARS}*$`))?.[0];
-    const name = cut.match(new RegExp(`[@#]${NAME_CHARS}*$`))?.[0];
-    const cutToken =
-      url !== undefined && new RegExp(URL_PATH_CHARS).test(next)
-        ? url
-        : name !== undefined && new RegExp(NAME_CHARS).test(next)
-          ? name
-          : '';
-    return `${cut.slice(0, cut.length - cutToken.length).trimEnd()}…`;
-  };
-  const header = `↩ <a href="${parent.url}">${escapeAngleBrackets(parent.author.name ?? '')}</a> (<a href="${parent.author.url}">@${parent.author.screen_name}</a>)`;
-  const body = parent.text.trim() ? `<br>︀<br>${nestedPostBody(parent, fitText)}` : '';
-  return `<blockquote><b>${header}</b>${body}</blockquote>`;
+  const body = parent.text.trim() ? `<br>︀<br>${nestedPostBody(parent, fitReplyParentText)}` : '';
+  return `<blockquote><b>${replyParentHeader(parent)}</b>${body}</blockquote>`;
 };
 
 const getStatusText = (
@@ -210,7 +220,8 @@ const getStatusText = (
   replyParent: APIStatus | APIStatusTombstone | null
 ): StatusTextResult => {
   let text: string;
-  const replyPrefix = status.replying_to ? replyParentHtml(status.replying_to, replyParent) : '';
+  const replyPrefix = () =>
+    status.replying_to ? replyParentHtml(status.replying_to, replyParent) : '';
 
   // Check if is Twitter so we can detect article
   if (status.provider === DataProvider.Twitter) {
@@ -223,24 +234,47 @@ const getStatusText = (
       });
 
       // Prepend article title
-      text = `${replyPrefix}<b>📰 ${twitterStatus.article.title}</b>${articleResult.html}`;
+      text = `${replyPrefix()}<b>📰 ${twitterStatus.article.title}</b>${articleResult.html}`;
 
       return { text, articleMedia: articleResult.collectedMedia };
     }
   }
 
   const original = formatStatus(status.text, status);
+  const { translation } = status;
+  // A shared heading names the language without attributing one author's region to both.
+  const baseLanguage = (code: string) => normalizeLanguage(code).split('-')[0];
+  const source = translation && baseLanguage(translation.source_lang);
+  if (
+    status.replying_to &&
+    replyParent &&
+    !isTombstone(replyParent) &&
+    replyParent.translation?.text.trim() &&
+    translation?.text.trim() &&
+    isTranslatableLanguageCode(source) &&
+    source === baseLanguage(replyParent.translation.source_lang)
+  ) {
+    const authorLabel = ({ author }: APIStatus) =>
+      escapeAngleBrackets(author.name.trim() || `@${author.screen_name}`);
+    const parentTranslation = formatStatus(
+      fitReplyParentText(replyParent.translation.text),
+      replyParent
+    );
+    const parentOriginal = formatStatus(fitReplyParentText(replyParent.text), replyParent);
+    text =
+      `<blockquote><b>${replyParentHeader(replyParent)}</b><br>${parentTranslation}</blockquote>` +
+      `${formatStatus(translation.text, status)}<br><br>` +
+      `<blockquote><b>${escapeAngleBrackets(replyOriginalsLabel(source))}</b><br>` +
+      `<b>${authorLabel(replyParent)}</b> ${parentOriginal}<br>` +
+      `<b>${authorLabel(status)}</b> ${original}</blockquote>`;
+  } else if (translation) {
+    console.log('translation', JSON.stringify(translation));
+    const formatText = `<b>📑 ${translatedFromLabel(translation.source_lang)}</b>`;
 
-  if (status.translation) {
-    console.log('translation', JSON.stringify(status.translation));
-    const { translation } = status;
-
-    const formatText = `<b>📑 ${translatedFromLabel(translation?.source_lang ?? '')}</b>`;
-
-    text = `${formatText}<br><br>${formatStatus(translation.text, status)}<br><br>`;
+    text = `${replyPrefix()}${formatText}<br><br>${formatStatus(translation.text, status)}<br><br>`;
     text += `<blockquote><b>${i18next.t('ivOriginalText')}</b><br>${original}</blockquote>`;
   } else {
-    text = original + '<br><br>';
+    text = replyPrefix() + original + '<br><br>';
   }
   if (status.quote) {
     if (isTombstone(status.quote)) {
@@ -255,7 +289,6 @@ const getStatusText = (
       })}</b><br>︀<br>${quoteBody}</blockquote>`;
     }
   }
-  text = replyPrefix + text;
   if (status.poll) {
     text += `${generatePoll(status.poll)}`;
   }

@@ -1,4 +1,5 @@
 {
+  "replyOriginals": "Originais em {language}",
   "photoCount": "Foto {number} / {total}",
   "videoCount": "Vídeo {number} / {total}",
   "mediaCount": "Mídia {number} / {total}",

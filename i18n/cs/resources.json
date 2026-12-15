@@ -13,6 +13,7 @@
   "videoAltTextUnavailable": "Video {author}. Alternatívní text není k dispozici.",
   "gifAltTextUnavailable": "GIF {author}. Alternatívní text není k dispozici.",
   "ivOriginalText": "Originální text",
+  "replyOriginals": "Původní příspěvky ({language})",
   "ivViewOriginal": "Ukaž celé vlákno",
   "ivAboutAuthor": "O autorovi",
   "ivProfileFollowing": "{numFollowing, plural,\none {Sledováný}\nother {Sledování}\n}",

@@ -13,6 +13,7 @@
   "videoAltTextUnavailable": "{author} の動画です。代替テキストは利用できません。",
   "gifAltTextUnavailable": "{author} のGIFです。代替テキストは利用できません。",
   "ivOriginalText": "元のテキスト",
+  "replyOriginals": "{language}の原文",
   "ivViewOriginal": "スレッド全体を表示",
   "ivAboutAuthor": "著者について",
   "ivProfileFollowing": "{numFollowing, plural,\nother {フォロー中}\n}",

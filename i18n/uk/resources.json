@@ -13,6 +13,7 @@
   "videoAltTextUnavailable": "Відео користувача {author}. Опис не надано.",
   "gifAltTextUnavailable": "GIF-анімація користувача {author}. Опис не надано.",
   "ivOriginalText": "Оригінальний текст",
+  "replyOriginals": "Оригінали ({language})",
   "ivViewOriginal": "Відкрити гілку повністю",
   "ivAboutAuthor": "Про автора",
   "ivProfileFollowing": "{numFollowing, plural,\none {підписка}\nfew {підписки}\nmany {підписок}\nother {підписки}\n}",

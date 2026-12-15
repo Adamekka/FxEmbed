@@ -1764,11 +1764,106 @@ test.each(['guest', 'hidden post', 'hidden quote'])(
     await vi.advanceTimersByTimeAsync(4500);
     const { content } = (await (await response).json()) as { content: string };
     expect(lookups).toEqual(['991804', '991804', '21']);
-    expect(content).toMatch(
-      /^<blockquote>.*Just started using Twitter.*ツイッターを始めたばかり.*<\/blockquote>/
+    expect(content).toContain(
+      '</b><br>Just started using Twitter</blockquote>Cirno is my favorite!!<br><br>' +
+        '<blockquote><b>Japanese originals</b><br>' +
+        '<b>jack</b> ツイッターを始めたばかり<br>' +
+        `<b>jack</b> ${legacy.full_text}</blockquote>`
     );
-    expect(content).toContain('Cirno is my favorite!!');
-    expect(content).toContain(legacy.full_text);
+    expect(content).not.toMatch(/Translated from|Original text/);
+    if (source === 'hidden quote') expect(content).toContain('just setting up my twttr');
+  }
+);
+
+const translatedReplyPreview = async (
+  target: string,
+  parent: { language: string; text: string; translation: string | null },
+  reply: { language: string; text: string; translation: string }
+) => {
+  const posts = [structuredClone(japaneseParent), structuredClone(replyFixture)];
+  for (const [index, { language, text, translation }] of [parent, reply].entries()) {
+    const post = posts[index].data.tweetResult.result;
+    post.core.user_results.result.legacy.name = index === 0 ? 'OUBAI' : '<Ado>';
+    Object.assign(post.legacy, {
+      lang: language,
+      full_text: text,
+      display_text_range: [0, text.length]
+    });
+    if (translation) {
+      Object.assign(post, {
+        grok_translated_post_with_availability: {
+          is_available: true,
+          data: { destination_language: target, translation }
+        }
+      });
+    }
+  }
+  stubGuestApi(url => {
+    if (!url.searchParams.has('variables')) return new Response(null, { status: 404 });
+    return JSON.parse(url.searchParams.get('variables')!).tweetId === '991804'
+      ? posts[1]
+      : posts[0];
+  });
+  const code = encodeSnowcode({ i: '991804', l: target });
+  const response = await requestWithoutAccountProxy(
+    `https://fxtwitter.com/api/v1/statuses/${code}`
+  );
+  const { content } = (await response.json()) as { content: string };
+  return content;
+};
+
+test('Discord groups Japanese variants, links the parent and shortens both parent texts', async () => {
+  const content = await translatedReplyPreview(
+    'de',
+    { language: 'ja', text: 'あ'.repeat(310), translation: 'A'.repeat(310) },
+    { language: 'ja-JP', text: '@jack チルノが好きです', translation: '@jack Ich mag Cirno' }
+  );
+  expect(
+    content.startsWith(
+      '<blockquote><b>↩ <a href="https://x.com/jack/status/21">OUBAI</a> ' +
+        '(<a href="https://x.com/jack">@jack</a>)</b><br>' +
+        'A'.repeat(299) +
+        '…</blockquote><a href="https://x.com/jack">@jack</a> Ich mag Cirno'
+    )
+  ).toBe(true);
+  expect(content).toContain(
+    '<b>Originaltexte (Japanisch)</b><br><b>OUBAI</b> ' +
+      'あ'.repeat(299) +
+      '…<br><b>&lt;Ado&gt;</b> <a href="https://x.com/jack">@jack</a> チルノが好きです'
+  );
+  expect(content).not.toContain('Übersetzt aus');
+});
+
+test('Discord uses a region-neutral heading for Chinese originals from different regions', async () => {
+  const content = await translatedReplyPreview(
+    'en',
+    { language: 'zh-HK', text: '你好', translation: 'Hello' },
+    { language: 'zh-TW', text: '早安', translation: 'Good morning' }
+  );
+  expect(content).toContain(
+    'Hello</blockquote>Good morning<br><br><blockquote><b>Chinese originals</b>'
+  );
+});
+
+test.each([
+  { source: 'ko', text: '안녕하세요', parentTranslation: 'Good day' },
+  { source: 'ja', text: 'こんにちは', parentTranslation: null }
+])(
+  'Discord keeps individual labels for a $source reply with parent translation $parentTranslation',
+  async ({ source, text, parentTranslation }) => {
+    const content = await translatedReplyPreview(
+      'en',
+      { language: 'ja', text: 'おはよう', translation: parentTranslation },
+      { language: source, text, translation: 'Hello' }
+    );
+    expect(content).toContain('おはよう</blockquote><b>📑 Translated from');
+    expect(content).toContain(
+      `Hello<br><br><blockquote><b>Original text</b><br>${text}</blockquote>`
+    );
+    if (parentTranslation) {
+      expect(content).toContain('Translated from Japanese');
+      expect(content).toContain('Translated from Korean');
+    }
   }
 );
 

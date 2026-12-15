@@ -3,6 +3,7 @@
   "photoCount": "Foto {number} / {total}",
   "videoCount": "Video {number} / {total}",
   "ivOriginalText": "Originaltext",
+  "replyOriginals": "Originaltexter ({language})",
   "ivProfilePictureAlt": "Profilbild av {author}",
   "ivInternetArchiveText": "{brandingName} arkiv",
   "surveyYes": "Ja 😁",

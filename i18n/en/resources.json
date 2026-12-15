@@ -19,6 +19,7 @@
   "videoAltTextUnavailable": "{author}'s video. Alt text not available.",
   "gifAltTextUnavailable": "{author}'s GIF. Alt text not available.",
   "ivOriginalText": "Original text",
+  "replyOriginals": "{language} originals",
   "ivViewOriginal": "View full thread",
   "ivAboutAuthor": "About author",
   "ivProfileFollowing": "{numFollowing, plural,\none {Following}\nother {Following}\n}",

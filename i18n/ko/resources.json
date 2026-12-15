@@ -13,6 +13,7 @@
   "videoAltTextUnavailable": "{author}의 동영상. 대체 텍스트 이용 불가.",
   "gifAltTextUnavailable": "{author}의 GIF. 대체 텍스트 이용 불가.",
   "ivOriginalText": "원본 텍스트",
+  "replyOriginals": "{language} 원문",
   "ivViewOriginal": "전체 스레드 보기",
   "ivAboutAuthor": "작성자 소개",
   "ivProfileFollowing": "{numFollowing, plural,\nother {팔로우 수}\n}",

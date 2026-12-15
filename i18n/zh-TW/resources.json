@@ -13,6 +13,7 @@
   "videoAltTextUnavailable": "{author} 的影片。無替代文字。",
   "gifAltTextUnavailable": "{author} 的 GIF。無替代文字。",
   "ivOriginalText": "原文",
+  "replyOriginals": "{language}原文",
   "ivViewOriginal": "查看完整討論串",
   "ivAboutAuthor": "關於作者",
   "ivProfileFollowing": "{numFollowing, plural, one {個跟隨中} other {個跟隨中}}",
