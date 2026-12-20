@@ -1,6 +1,8 @@
 import type { Context, MiddlewareHandler } from 'hono';
 
 const discordDeadlines = new WeakMap<Context, number>();
+// The same bot can call a JSON API, where the preview middleware never runs.
+export const hasDiscordPreviewDeadline = (c: Context) => discordDeadlines.has(c);
 const REQUEST_LIMIT_MS = 8500;
 // Discord allows 10s for both requests. Leave time for the network and rendering.
 const PREVIEW_LIMIT_MS = 9500;

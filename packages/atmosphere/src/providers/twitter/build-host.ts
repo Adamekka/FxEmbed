@@ -16,6 +16,8 @@ export type TwitterBuildHost = {
       quote, with X's own translations or Workers AI but never Polyglot, and don't ask a relay to
       translate. */
   automaticTranslation: boolean;
+  /** Start thread recovery early when a slow relay lookup could cost the client its preview. */
+  hedgeStatusRelay: boolean;
   /** Reply previews show only the parent's own text. Fetching or translating its quote
       can exhaust the deadline before the parent itself gets translated. */
   omitQuotes?: boolean;

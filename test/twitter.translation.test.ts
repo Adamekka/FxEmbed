@@ -22,6 +22,7 @@ function makeHost(response: unknown): TwitterBuildHost {
   return {
     t: key => key,
     automaticTranslation: false,
+    hedgeStatusRelay: false,
     twitterProxy: {
       fetch: vi.fn(async () => new Response(JSON.stringify(response)))
     },

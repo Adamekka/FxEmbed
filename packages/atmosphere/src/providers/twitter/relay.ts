@@ -22,6 +22,8 @@ export const TWITTER_RELAY_HEADER = 'X-FxEmbed-Relay';
 // The first lookup keeps its own limit. Recovery can use any time it saved.
 const RELAY_TIMEOUT_MS = 3500;
 const RELAY_WITH_RECOVERY_TIMEOUT_MS = 5000;
+// Give fast lookups a chance to finish without sending a second request to the relay.
+const THREAD_HEDGE_DELAY_MS = 1000;
 
 /**
  * Fetches a post from another FxEmbed host's `/2` API. Used when the guest API only answers with a
@@ -35,24 +37,30 @@ export const fetchRelayedTwitterThread = async (
   userAgent: string,
   id: string,
   shownId: string,
-  processThread: boolean,
+  lookup: 'status' | 'hedged-status' | 'thread',
   language: string | undefined
 ): Promise<SocialThread | null> => {
   const relayFetch = createRelayFetch({ baseUrl: relayApiRoot, userAgent });
   const query = language ? `?lang=${encodeURIComponent(language)}` : '';
   const isObject = (value: unknown): value is Record<string, unknown> =>
     typeof value === 'object' && value !== null && !Array.isArray(value);
+  const cancelRecovery = lookup === 'hedged-status' ? new AbortController() : null;
   const request = async (endpoint: 'status' | 'thread', timeoutMs: number) => {
     const path = `/2/${endpoint}/${id}`;
     const context = `${relayApiRoot}${path}`;
     try {
+      const timeout = AbortSignal.timeout(timeoutMs);
       const response = await relayFetch(`${path}${query}`, {
         headers: { [TWITTER_RELAY_HEADER]: '1' },
-        signal: AbortSignal.timeout(timeoutMs)
+        signal:
+          endpoint === 'thread' && cancelRecovery
+            ? AbortSignal.any([timeout, cancelRecovery.signal])
+            : timeout
       });
       const { status } = response;
       const body: unknown =
         status === 200 ? await response.json() : await response.json().catch(() => null);
+      if (cancelRecovery?.signal.aborted) return null;
       if (status === 200) return { context, body, status };
       /* 401 and 404 in the API's post envelope are its answers for a protected or missing post.
          Anything else means the relay itself isn't working for this instance (blocked, rate
@@ -70,33 +78,49 @@ export const fetchRelayedTwitterThread = async (
       }
       console.error(`Relay failed with ${status} for ${context}`);
     } catch (error) {
+      // The status lookup settled without needing the speculative thread.
+      if (cancelRecovery?.signal.aborted) return null;
       console.error(`Relay request failed for ${context}`, error);
     }
     return null;
   };
 
   const deadline = performance.now() + RELAY_WITH_RECOVERY_TIMEOUT_MS;
-  let answer = await request(processThread ? 'thread' : 'status', RELAY_TIMEOUT_MS);
-  if (!processThread && answer?.status === 404) {
-    // The relay's thread lookup can still see the post during a transient single-post miss.
-    // Only a generic tombstone warrants another request, never a deletion or access restriction.
-    const missing = SocialThreadSchema.safeParse(answer.body).data?.status;
-    if (
-      missing?.type === 'tombstone' &&
-      missing.provider === 'twitter' &&
-      missing.reason === 'unavailable' &&
-      (missing.id === id || missing.id === shownId)
-    ) {
-      // AbortSignal.timeout takes whole milliseconds. Round down to stay within the deadline.
-      const remaining = Math.floor(deadline - performance.now());
-      if (remaining <= 0) return null;
-      answer = await request('thread', remaining);
-      // Only the focal post is returned. Discard the other rows before validation so an
-      // unreadable neighbor cannot prevent recovery of a valid post.
-      if (isObject(answer?.body) && Array.isArray(answer.body.thread)) {
-        answer.body.thread = null;
+  // The timer and an early 404 share one request, even if the thread finishes first.
+  let recovery: ReturnType<typeof request> | undefined;
+  const startRecovery = () => {
+    if (recovery) return recovery;
+    // AbortSignal.timeout takes whole milliseconds. Round down to stay within the deadline.
+    const remaining = Math.floor(deadline - performance.now());
+    if (remaining <= 0) return null;
+    recovery = request('thread', remaining);
+    return recovery;
+  };
+  const timer = cancelRecovery ? setTimeout(startRecovery, THREAD_HEDGE_DELAY_MS) : undefined;
+  let answer: Awaited<ReturnType<typeof request>>;
+  try {
+    answer = await request(lookup === 'thread' ? 'thread' : 'status', RELAY_TIMEOUT_MS);
+    if (lookup !== 'thread' && answer?.status === 404) {
+      // The thread can see a post during a transient miss. Even if it finished first,
+      // never use it in place of a deletion or an access restriction.
+      const missing = SocialThreadSchema.safeParse(answer.body).data?.status;
+      if (
+        missing?.type === 'tombstone' &&
+        missing.provider === 'twitter' &&
+        missing.reason === 'unavailable' &&
+        (missing.id === id || missing.id === shownId)
+      ) {
+        answer = await startRecovery();
+        // Only the focal post is returned. Discard the other rows before validation so an
+        // unreadable neighbor cannot prevent recovery of a valid post.
+        if (isObject(answer?.body) && Array.isArray(answer.body.thread)) {
+          answer.body.thread = null;
+        }
       }
     }
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+    cancelRecovery?.abort();
   }
   if (answer?.status !== 200) return null;
   const { context } = answer;

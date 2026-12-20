@@ -50,7 +50,9 @@ These comma-separated lists define which domains route to which realm:
 | `TWITTER_ROOT`                     | Base Twitter/X URL for redirects                                                                                                                                                        |
 | `TWITTER_RELAY_API_ROOT`           | Another FxEmbed API origin for posts X hides from logged-out users when this instance has no X accounts. Defaults to `https://api.fxtwitter.com` when unset; set it empty to disable    |
 
-If the relay returns a generic `unavailable` response (HTTP 404) for the requested X post, FxEmbed tries the same relay's thread endpoint once. The first lookup has a 3.5-second limit. The retry can use whatever remains of five seconds total, including the time spent reading both responses. FxEmbed uses only the requested post and keeps the original result if recovery fails. A missing post or an explicit reason such as `deleted` or `private` ends the lookup immediately.
+If the relay returns a generic `unavailable` response (HTTP 404) for the requested X post, FxEmbed tries to recover that post from the same relay's thread endpoint. The first lookup has a 3.5-second limit. Both requests share a five-second limit, including the time spent reading the responses.
+
+Discord fetches a preview in two steps. To save time, FxEmbed starts the thread request if the first lookup is still pending after one second. This can add a request even when the first lookup succeeds. FxEmbed uses the thread only for a matching `unavailable` response and cancels any unneeded request. Other clients and JSON API requests wait for that response before starting recovery. A missing post or an explicit reason such as `deleted` or `private` ends the lookup.
 
 ### Sentry (Error Reporting)
 

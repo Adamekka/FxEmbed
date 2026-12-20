@@ -37,7 +37,11 @@ afterEach(() => {
 });
 
 // No account proxy or credential key, so requests take the guest API path.
-const guestHost: TwitterBuildHost = { t: key => key, automaticTranslation: false };
+const guestHost: TwitterBuildHost = {
+  t: key => key,
+  automaticTranslation: false,
+  hedgeStatusRelay: false
+};
 
 const stubGuestApi = (respond: (url: URL, init: RequestInit | undefined) => unknown) => {
   const graphqlUrls: URL[] = [];
@@ -852,24 +856,129 @@ const relayedWithMedia = (media: { all?: { id?: string }[] }) =>
     }
   }) as unknown as SocialThread;
 
-test('Discord gets the selected video when only the relay thread has the post', async () => {
+test('Discord starts one thread lookup after a second on both video preview requests', async () => {
+  vi.useFakeTimers();
+  const timeouts = vi.spyOn(AbortSignal, 'timeout');
   setTwitterProviderEnv({ relayApiRoot: 'https://relay.test' });
   const post = relayedWithMedia({ all: [relayedVideo, relayedPhoto('10')] });
-  stubGuestApi(url => {
+  const calls: string[] = [];
+  stubGuestApi(async url => {
     if (url.hostname !== 'relay.test') return guestTombstone;
-    if (url.pathname === '/2/status/20') return relayMiss(unavailablePost);
+    calls.push(url.pathname);
+    if (url.pathname === '/2/status/20') {
+      await new Promise(resolve => setTimeout(resolve, 2680));
+      return relayMiss(unavailablePost);
+    }
+    await new Promise(resolve => setTimeout(resolve, 2070));
     return { ...post, thread: [post.status] };
   });
 
-  const page = await requestWithoutAccountProxy('https://fxtwitter.com/jack/status/20/video/1');
+  const preview = async (url: string) => {
+    calls.length = 0;
+    const response = requestWithoutAccountProxy(url);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(calls).toEqual(['/2/status/20']);
+    expect(timeouts.mock.lastCall).toEqual([3500]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(calls).toEqual(['/2/status/20', '/2/thread/20']);
+    expect(timeouts.mock.lastCall).toEqual([4000]);
+    await vi.advanceTimersByTimeAsync(2070);
+    expect(calls).toHaveLength(2);
+    return response;
+  };
+  const page = await preview('https://fxtwitter.com/jack/status/20/video/1');
   const snowcode = (await page.text()).match(/\/statuses\/(\d+)/)?.[1];
   expect(snowcode).toBeTruthy();
-  const activity = await requestWithoutAccountProxy(
-    `https://fxtwitter.com/api/v1/statuses/${snowcode}`
-  );
+  const activity = await preview(`https://fxtwitter.com/api/v1/statuses/${snowcode}`);
   expect(await activity.json()).toMatchObject({
     media_attachments: [{ type: 'video', url: expect.stringContaining('large.mp4') }]
   });
+});
+
+test.each(['success', 'unavailable'])(
+  'Discord handles a fast relay %s without a late request',
+  async result => {
+    vi.useFakeTimers();
+    setTwitterProviderEnv({ relayApiRoot: 'https://relay.test' });
+    const urls = stubGuestApi(url => {
+      if (url.hostname !== 'relay.test') return guestTombstone;
+      if (url.pathname === '/2/thread/20') return relayedThreadFixture;
+      return result === 'success' ? relayedThread : relayMiss(unavailablePost);
+    });
+
+    const page = await requestWithoutAccountProxy('https://fxtwitter.com/jack/status/20');
+    expect(await page.text()).toContain(relayedThread.status.text);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(urls.filter(url => url.hostname === 'relay.test').map(url => url.pathname)).toEqual(
+      result === 'success' ? ['/2/status/20'] : ['/2/status/20', '/2/thread/20']
+    );
+  }
+);
+
+test.each(['private', 'timeout'])(
+  'Discord ignores an early thread on a status %s',
+  async result => {
+    vi.useFakeTimers();
+    setTwitterProviderEnv({ relayApiRoot: 'https://relay.test' });
+    const urls = stubGuestApi(async url => {
+      if (url.hostname !== 'relay.test') return guestTombstone;
+      if (url.pathname === '/2/thread/20') return relayedThreadFixture;
+      await new Promise(resolve => setTimeout(resolve, 2000));
+      if (result === 'timeout') throw new DOMException('Timed out', 'TimeoutError');
+      return relayMiss({ ...unavailablePost, reason: 'private' });
+    });
+
+    const page = requestWithoutAccountProxy('https://fxtwitter.com/jack/status/20');
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(urls.filter(url => url.hostname === 'relay.test').map(url => url.pathname)).toEqual([
+      '/2/status/20',
+      '/2/thread/20'
+    ]);
+    expect(await (await page).text()).toContain('This post is unavailable');
+  }
+);
+
+test('Discord cancels a pending thread quietly when the original lookup succeeds', async () => {
+  vi.useFakeTimers();
+  setTwitterProviderEnv({ relayApiRoot: 'https://relay.test' });
+  const cancelled = vi.fn();
+  const report = vi.spyOn(console, 'error');
+  stubGuestApi(async (url, init) => {
+    if (url.hostname !== 'relay.test') return guestTombstone;
+    if (url.pathname === '/2/thread/20') {
+      return new Promise((_resolve, reject) => {
+        init?.signal?.addEventListener('abort', () => {
+          cancelled();
+          reject(init.signal?.reason);
+        });
+      });
+    }
+    await new Promise(resolve => setTimeout(resolve, 2000));
+    return relayedThread;
+  });
+
+  const page = requestWithoutAccountProxy('https://fxtwitter.com/jack/status/20');
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(await (await page).text()).toContain(relayedThread.status.text);
+  expect(cancelled).toHaveBeenCalledOnce();
+  expect(report.mock.calls.filter(([message]) => String(message).includes('Relay'))).toEqual([]);
+});
+
+test('a Discordbot user agent alone does not start an early thread on the API', async () => {
+  vi.useFakeTimers();
+  setTwitterProviderEnv({ relayApiRoot: 'https://relay.test' });
+  const urls = stubGuestApi(async url => {
+    if (url.hostname !== 'relay.test') return guestTombstone;
+    await new Promise(resolve => setTimeout(resolve, 2000));
+    return relayedThread;
+  });
+
+  const response = requestWithoutAccountProxy('https://api.fxtwitter.com/2/status/20');
+  await vi.advanceTimersByTimeAsync(2000);
+  expect((await response).status).toBe(200);
+  expect(urls.filter(url => url.hostname === 'relay.test').map(url => url.pathname)).toEqual([
+    '/2/status/20'
+  ]);
 });
 
 test('a relayed GIF this request transcodes is shown like a photo', async () => {

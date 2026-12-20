@@ -5,6 +5,7 @@ import type { Context } from 'hono';
 import i18next from 'i18next';
 import { experimentCheck, Experiment } from '../../experiments';
 import { shouldTranscodeGifWithReachableTranscoder } from '../../helpers/giftranscode';
+import { hasDiscordPreviewDeadline } from '../../helpers/previewDeadline';
 import { withLocalizedTombstoneMessage } from '../../helpers/tombstone';
 import { translateStatus } from '../../helpers/translate';
 import { translateStatusAI } from '../../helpers/translateAI';
@@ -23,6 +24,7 @@ export async function twitterBuildHostFromContext(
     credentialKey: c.env?.CREDENTIAL_KEY,
     aiEnabled: Boolean(c.env?.AI),
     automaticTranslation: translation === 'automatic',
+    hedgeStatusRelay: hasDiscordPreviewDeadline(c),
     twitterProxy: c.env?.TwitterProxy,
     analyticsEngine: c.env?.AnalyticsEngine,
     exceptionWebhookUrl: c.env?.EXCEPTION_DISCORD_WEBHOOK,

@@ -1109,7 +1109,7 @@ export const constructTwitterThread = async (
           friendlyUserAgent,
           id,
           shownId,
-          processThread,
+          processThread ? 'thread' : host.hedgeStatusRelay ? 'hedged-status' : 'status',
           relayLanguage
         );
         // The relay only answers with a found post, which is an X post here.
