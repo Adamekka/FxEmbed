@@ -237,19 +237,75 @@ test('a guest tombstone is fetched from the relay', async () => {
   ]);
 });
 
-test('a guest tombstone stays a tombstone when the relay has no post', async () => {
+const unavailablePost = {
+  type: 'tombstone',
+  provider: 'twitter',
+  reason: 'unavailable',
+  message: 'This post is unavailable',
+  id: '20'
+};
+
+const relayMiss = (status: typeof unavailablePost | null) =>
+  Response.json({ code: 404, status, thread: null, author: null }, { status: 404 });
+
+test.each([
+  ['missing', null],
+  ['deleted', { ...unavailablePost, reason: 'deleted' }],
+  ['private', { ...unavailablePost, reason: 'private' }],
+  ['a different post', { ...unavailablePost, id: '21' }]
+] as const)('a relay miss for %s does not trigger a thread lookup', async (_, status) => {
   setTwitterProviderEnv({ relayApiRoot: 'https://relay.test' });
-  stubGuestApi(url =>
-    url.hostname === 'relay.test'
-      ? new Response(JSON.stringify({ code: 404, status: null, thread: null, author: null }), {
-          status: 404
-        })
-      : guestTombstone
+  const urls = stubGuestApi(url =>
+    url.hostname === 'relay.test' ? relayMiss(status) : guestTombstone
   );
 
   const response = await requestWithoutAccountProxy('https://api.fxtwitter.com/2/status/20');
 
   expect(response.status).toBe(404);
+  expect(urls.filter(url => url.hostname === 'relay.test').map(url => url.pathname)).toEqual([
+    '/2/status/20'
+  ]);
+});
+
+test('a generic relay miss recovers only the requested post in the same language', async () => {
+  setTwitterProviderEnv({ relayApiRoot: 'https://relay.test' });
+  const requests: string[] = [];
+  stubGuestApi((url, init) => {
+    if (url.hostname !== 'relay.test') return guestTombstone;
+    requests.push(`${url.pathname}${url.search}`);
+    expect(new Headers(init?.headers).get(TWITTER_RELAY_HEADER)).toBe('1');
+    if (url.pathname === '/2/status/20') return relayMiss(unavailablePost);
+    // An unreadable date on a different post must not hide the requested post.
+    const neighbor = { ...relayedThreadFixture.status, id: '21', created_at: 'unknown' };
+    return { ...relayedThreadFixture, thread: [...relayedThreadFixture.thread, neighbor] };
+  });
+
+  const response = await requestWithoutAccountProxy(
+    'https://api.fxtwitter.com/2/status/20?lang=de'
+  );
+
+  expect(requests).toEqual(['/2/status/20?lang=de', '/2/thread/20?lang=de']);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({ status: { id: '20' }, thread: null });
+});
+
+test.each(['another post', 'another miss'])('thread recovery stops after %s', async result => {
+  setTwitterProviderEnv({ relayApiRoot: 'https://relay.test' });
+  const urls = stubGuestApi(url => {
+    if (url.hostname !== 'relay.test') return guestTombstone;
+    if (url.pathname === '/2/status/20' || result === 'another miss') {
+      return relayMiss(unavailablePost);
+    }
+    return { ...relayedThreadFixture, status: { ...relayedThreadFixture.status, id: '21' } };
+  });
+
+  const response = await requestWithoutAccountProxy('https://api.fxtwitter.com/2/status/20');
+
+  expect(response.status).toBe(404);
+  expect(urls.filter(url => url.hostname === 'relay.test').map(url => url.pathname)).toEqual([
+    '/2/status/20',
+    '/2/thread/20'
+  ]);
 });
 
 test('a relayed post with another id is rejected', async () => {
@@ -371,12 +427,18 @@ test('a tombstone that explains itself is not relayed', async () => {
   expect(urls.filter(url => url.hostname === 'relay.test')).toEqual([]);
 });
 
-test('a relay that stalls mid-body falls back to the tombstone', async () => {
+test.each([
+  ['status', [3500]],
+  ['thread recovery', [3500, 1500]]
+] as const)('a relay %s that stalls mid-body falls back to the tombstone', async (step, limits) => {
   setTwitterProviderEnv({ relayApiRoot: 'https://relay.test' });
   const timeout = AbortSignal.timeout.bind(AbortSignal);
-  vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => timeout(10));
+  const timeouts = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => timeout(10));
   stubGuestApi((url, init) => {
     if (url.hostname !== 'relay.test') return guestTombstone;
+    if (step === 'thread recovery' && url.pathname === '/2/status/20') {
+      return relayMiss(unavailablePost);
+    }
     // Headers arrive, then the body never finishes; like fetch, the stream fails on abort.
     const body = new ReadableStream({
       start(controller) {
@@ -390,6 +452,7 @@ test('a relay that stalls mid-body falls back to the tombstone', async () => {
   const response = await requestWithoutAccountProxy('https://api.fxtwitter.com/2/status/20');
 
   expect(response.status).toBe(404);
+  expect(timeouts.mock.calls.map(([ms]) => ms)).toEqual(limits);
 });
 
 test('a marked embed request is not relayed again', async () => {
@@ -783,6 +846,26 @@ const relayedWithMedia = (media: { all?: { id?: string }[] }) =>
       raw_text: { ...relayedThread.status.raw_text, facets: ownMediaFacets(media.all ?? []) }
     }
   }) as unknown as SocialThread;
+
+test('Discord gets the selected video when only the relay thread has the post', async () => {
+  setTwitterProviderEnv({ relayApiRoot: 'https://relay.test' });
+  const post = relayedWithMedia({ all: [relayedVideo, relayedPhoto('10')] });
+  stubGuestApi(url => {
+    if (url.hostname !== 'relay.test') return guestTombstone;
+    if (url.pathname === '/2/status/20') return relayMiss(unavailablePost);
+    return { ...post, thread: [post.status] };
+  });
+
+  const page = await requestWithoutAccountProxy('https://fxtwitter.com/jack/status/20/video/1');
+  const snowcode = (await page.text()).match(/\/statuses\/(\d+)/)?.[1];
+  expect(snowcode).toBeTruthy();
+  const activity = await requestWithoutAccountProxy(
+    `https://fxtwitter.com/api/v1/statuses/${snowcode}`
+  );
+  expect(await activity.json()).toMatchObject({
+    media_attachments: [{ type: 'video', url: expect.stringContaining('large.mp4') }]
+  });
+});
 
 test('a relayed GIF this request transcodes is shown like a photo', async () => {
   const gif = { ...relayedVideo, type: 'gif', id: '7' };

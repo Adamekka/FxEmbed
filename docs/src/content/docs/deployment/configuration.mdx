@@ -50,6 +50,8 @@ These comma-separated lists define which domains route to which realm:
 | `TWITTER_ROOT`                     | Base Twitter/X URL for redirects                                                                                                                                                        |
 | `TWITTER_RELAY_API_ROOT`           | Another FxEmbed API origin for posts X hides from logged-out users when this instance has no X accounts. Defaults to `https://api.fxtwitter.com` when unset; set it empty to disable    |
 
+If the relay returns a generic `unavailable` response (HTTP 404) for the requested X post, FxEmbed tries the same relay's thread endpoint once. This can add up to 1.5 seconds to the initial 3.5-second relay timeout. FxEmbed uses only the requested post and keeps the original result if recovery fails. A missing post or an explicit reason such as `deleted` or `private` ends the lookup immediately.
+
 ### Sentry (Error Reporting)
 
 | Variable            | Description                                      |

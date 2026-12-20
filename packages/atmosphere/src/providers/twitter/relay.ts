@@ -19,9 +19,9 @@ import { buildTwitterMosaic, isShownAsPhoto, selectTwitterEmbedCard } from './pr
  */
 export const TWITTER_RELAY_HEADER = 'X-FxEmbed-Relay';
 
-// One attempt covering headers and body: the post is already a tombstone, so a slow relay should
-// fall back to it quickly instead of holding the embed request.
+// Both limits cover headers and body. Leave time for Discord's second preview request.
 const RELAY_TIMEOUT_MS = 3500;
+const THREAD_RECOVERY_TIMEOUT_MS = 1500;
 
 /**
  * Fetches a post from another FxEmbed host's `/2` API. Used when the guest API only answers with a
@@ -39,45 +39,63 @@ export const fetchRelayedTwitterThread = async (
   language: string | undefined
 ): Promise<SocialThread | null> => {
   const relayFetch = createRelayFetch({ baseUrl: relayApiRoot, userAgent });
-  const path = `/2/${processThread ? 'thread' : 'status'}/${id}`;
   const query = language ? `?lang=${encodeURIComponent(language)}` : '';
-  const context = `${relayApiRoot}${path}`;
-
-  let body: unknown;
-  try {
-    const response = await relayFetch(`${path}${query}`, {
-      headers: { [TWITTER_RELAY_HEADER]: '1' },
-      signal: AbortSignal.timeout(RELAY_TIMEOUT_MS)
-    });
-    // The relay answers unavailable posts with a non-200 envelope; only a found post is useful.
-    if (response.status !== 200) {
+  const isObject = (value: unknown): value is Record<string, unknown> =>
+    typeof value === 'object' && value !== null && !Array.isArray(value);
+  const request = async (endpoint: 'status' | 'thread', timeoutMs: number) => {
+    const path = `/2/${endpoint}/${id}`;
+    const context = `${relayApiRoot}${path}`;
+    try {
+      const response = await relayFetch(`${path}${query}`, {
+        headers: { [TWITTER_RELAY_HEADER]: '1' },
+        signal: AbortSignal.timeout(timeoutMs)
+      });
+      const { status } = response;
+      const body: unknown =
+        status === 200 ? await response.json() : await response.json().catch(() => null);
+      if (status === 200) return { context, body, status };
       /* 401 and 404 in the API's post envelope are its answers for a protected or missing post.
          Anything else means the relay itself isn't working for this instance (blocked, rate
          limited, failing, or not an FxEmbed `/2` API at all, whose unknown routes answer 404
          without a `status` field), which would otherwise look like every hidden post just being
          unavailable. */
-      const answer: unknown = await response.json().catch(() => null);
       if (
-        (response.status === 401 || response.status === 404) &&
-        typeof answer === 'object' &&
-        answer !== null &&
-        'status' in answer &&
-        (answer as { code?: unknown }).code === response.status
+        (status === 401 || status === 404) &&
+        isObject(body) &&
+        'status' in body &&
+        body.code === status
       ) {
-        console.log(`Relay answered ${response.status} for ${context}`);
-      } else {
-        console.error(`Relay failed with ${response.status} for ${context}`);
+        console.log(`Relay answered ${status} for ${context}`);
+        return { context, body, status };
       }
-      return null;
+      console.error(`Relay failed with ${status} for ${context}`);
+    } catch (error) {
+      console.error(`Relay request failed for ${context}`, error);
     }
-    body = await response.json();
-  } catch (error) {
-    console.error(`Relay request failed for ${context}`, error);
     return null;
-  }
+  };
 
-  const isObject = (value: unknown): value is Record<string, unknown> =>
-    typeof value === 'object' && value !== null && !Array.isArray(value);
+  let answer = await request(processThread ? 'thread' : 'status', RELAY_TIMEOUT_MS);
+  if (!processThread && answer?.status === 404) {
+    // The relay's thread lookup can still see the post during a transient single-post miss.
+    // Only a generic tombstone warrants another request, never a deletion or access restriction.
+    const missing = SocialThreadSchema.safeParse(answer.body).data?.status;
+    if (
+      missing?.type === 'tombstone' &&
+      missing.provider === 'twitter' &&
+      missing.reason === 'unavailable' &&
+      (missing.id === id || missing.id === shownId)
+    ) {
+      answer = await request('thread', THREAD_RECOVERY_TIMEOUT_MS);
+      // Only the focal post is returned. Discard the other rows before validation so an
+      // unreadable neighbor cannot prevent recovery of a valid post.
+      if (isObject(answer?.body) && Array.isArray(answer.body.thread)) {
+        answer.body.thread = null;
+      }
+    }
+  }
+  if (answer?.status !== 200) return null;
+  const { context } = answer;
 
   /* FxEmbed leaves out `possibly_sensitive` and `source` when X does (a post that isn't sensitive,
      or one with no named client), although the API schema lists both. Fill them in with what their
@@ -104,7 +122,7 @@ export const fetchRelayedTwitterThread = async (
     }
     return filled;
   };
-  body = fillOmittedFields(body);
+  const body = fillOmittedFields(answer.body);
 
   // The relay is another service, so its payload is checked against the API schema before use.
   const parsed = SocialThreadSchema.safeParse(body);
