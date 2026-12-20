@@ -19,9 +19,9 @@ import { buildTwitterMosaic, isShownAsPhoto, selectTwitterEmbedCard } from './pr
  */
 export const TWITTER_RELAY_HEADER = 'X-FxEmbed-Relay';
 
-// Both limits cover headers and body. Leave time for Discord's second preview request.
+// The first lookup keeps its own limit. Recovery can use any time it saved.
 const RELAY_TIMEOUT_MS = 3500;
-const THREAD_RECOVERY_TIMEOUT_MS = 1500;
+const RELAY_WITH_RECOVERY_TIMEOUT_MS = 5000;
 
 /**
  * Fetches a post from another FxEmbed host's `/2` API. Used when the guest API only answers with a
@@ -75,6 +75,7 @@ export const fetchRelayedTwitterThread = async (
     return null;
   };
 
+  const deadline = performance.now() + RELAY_WITH_RECOVERY_TIMEOUT_MS;
   let answer = await request(processThread ? 'thread' : 'status', RELAY_TIMEOUT_MS);
   if (!processThread && answer?.status === 404) {
     // The relay's thread lookup can still see the post during a transient single-post miss.
@@ -86,7 +87,10 @@ export const fetchRelayedTwitterThread = async (
       missing.reason === 'unavailable' &&
       (missing.id === id || missing.id === shownId)
     ) {
-      answer = await request('thread', THREAD_RECOVERY_TIMEOUT_MS);
+      // AbortSignal.timeout takes whole milliseconds. Round down to stay within the deadline.
+      const remaining = Math.floor(deadline - performance.now());
+      if (remaining <= 0) return null;
+      answer = await request('thread', remaining);
       // Only the focal post is returned. Discard the other rows before validation so an
       // unreadable neighbor cannot prevent recovery of a valid post.
       if (isObject(answer?.body) && Array.isArray(answer.body.thread)) {

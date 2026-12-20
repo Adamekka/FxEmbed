@@ -428,15 +428,20 @@ test('a tombstone that explains itself is not relayed', async () => {
 });
 
 test.each([
-  ['status', [3500]],
-  ['thread recovery', [3500, 1500]]
-] as const)('a relay %s that stalls mid-body falls back to the tombstone', async (step, limits) => {
+  ['status', 0, [3500]],
+  ['thread recovery', 2680, [3500, 2320]],
+  ['thread recovery', 3499.5, [3500, 1500]],
+  ['thread recovery', 5000, [3500]]
+] as const)('relay %s respects the deadline after %d ms', async (step, elapsed, limits) => {
   setTwitterProviderEnv({ relayApiRoot: 'https://relay.test' });
+  let now = 0;
+  vi.spyOn(performance, 'now').mockImplementation(() => now);
   const timeout = AbortSignal.timeout.bind(AbortSignal);
   const timeouts = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => timeout(10));
   stubGuestApi((url, init) => {
     if (url.hostname !== 'relay.test') return guestTombstone;
     if (step === 'thread recovery' && url.pathname === '/2/status/20') {
+      now += elapsed;
       return relayMiss(unavailablePost);
     }
     // Headers arrive, then the body never finishes; like fetch, the stream fails on abort.
