@@ -109,6 +109,20 @@ test('Discord shares one X embed deadline across posts, separate from API reques
   expect(run).toHaveBeenCalledTimes(4);
 });
 
+test('a slow short post still translates in a Discord preview', async () => {
+  vi.useFakeTimers();
+  const run = vi.fn(async () => {
+    await new Promise(resolve => setTimeout(resolve, 6000));
+    return { choices: [{ message: { content: 'Just started using Twitter' } }] };
+  });
+  const embed = contextWith(run);
+  await limitDiscordPreview(embed, () => Promise.resolve());
+  const translation = translateStatusAI(status, 'en', embed);
+  await vi.advanceTimersByTimeAsync(6000);
+
+  expect((await translation)?.translated_text).toBe('Just started using Twitter');
+});
+
 test.each([
   { host: 'fxtwitter.com', limit: 7500 },
   { host: 'api.fxtwitter.com', limit: 5000 }

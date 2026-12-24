@@ -5,8 +5,9 @@ import { normalizeLanguage } from './language';
 import { previewTimeLeft, waitForPreviewData } from './previewDeadline';
 
 /* A 1,369-character Chinese post took Gemma 23s, but its paragraphs in parallel took 6.5s.
-   Short posts and Polyglot keep the five-second limit. */
-const PARALLEL_TRANSLATION_TIMEOUT_MS = 7500;
+   Short posts need the time too: a 140-character one usually took 2-5s, but over 5s in 3 of 24
+   runs. Polyglot and requests outside a Discord preview keep the five-second limit. */
+const PREVIEW_TRANSLATION_TIMEOUT_MS = 7500;
 export const TRANSLATION_TIMEOUT_MS = 5000;
 
 /* UTF-8 bytes approximate translation work better than character counts across scripts.
@@ -129,9 +130,7 @@ export const translateStatusAI = async (
   // Only extend the wait inside a bounded Discord preview. API threads can translate many posts.
   const timeout = Math.min(
     remaining,
-    parts.length > 1 && Number.isFinite(remaining)
-      ? PARALLEL_TRANSLATION_TIMEOUT_MS
-      : TRANSLATION_TIMEOUT_MS
+    Number.isFinite(remaining) ? PREVIEW_TRANSLATION_TIMEOUT_MS : TRANSLATION_TIMEOUT_MS
   );
   let finished = false;
   const translatePart = async (part: string) => {
