@@ -33,6 +33,9 @@ export const cacheMiddleware = (): MiddlewareHandler => async (c, next) => {
     cacheUrl = new URL(`${request.url}&discord`);
   } else if (userAgent.match(Constants.NATIVE_MULTI_IMAGE_UA_REGEX)) {
     cacheUrl = new URL(`${request.url}&multibot`);
+  } else if (userAgent === Constants.SIGNAL_PREVIEW_UA) {
+    // Signal gets a card for direct video links, where other bots get a redirect to the file
+    cacheUrl = new URL(`${request.url}&signal`);
   } else if (userAgent.match(Constants.BOT_UA_REGEX)) {
     cacheUrl = new URL(`${request.url}&bot`);
   }

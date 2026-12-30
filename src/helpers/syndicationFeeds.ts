@@ -76,7 +76,7 @@ function mimeForImageUrl(url: string): string {
   return 'image/jpeg';
 }
 
-function isApiVideo(m: { type: string } & object): m is APIVideo {
+export function isApiVideo(m: { type: string } & object): m is APIVideo {
   if (m.type === 'video') return true;
   return m.type === 'gif' && 'duration' in m;
 }

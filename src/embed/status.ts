@@ -27,6 +27,7 @@ import { DataProvider } from '../enum';
 import { encodeSnowcode } from '../helpers/snowcode';
 import { activityBudget } from '../helpers/previewDeadline';
 import { getBranding } from '../helpers/branding';
+import { isApiVideo } from '../helpers/syndicationFeeds';
 import type { APIStatusTombstone, APITwitterStatus } from '../realms/api/schemas';
 import type { APIStatus, SocialThread } from '../types/apiStatus';
 import { shouldTranscodeGif } from '../helpers/giftranscode';
@@ -148,15 +149,18 @@ export const handleStatus = async (
   const keepOriginal = suffix.kind === 'original';
   language = suffix.kind === 'language' ? suffix.language : undefined;
 
+  const isSignal = userAgent === Constants.SIGNAL_PREVIEW_UA;
+
   /* Embeds of non-English X posts carry an English translation unless the link names a language or
      says `/original`. Bluesky posts are left out by choice, and API, direct media and gallery
-     responses show no translated text, so those only translate on request. */
+     responses show no translated text, so those only translate on request. Signal is the exception
+     for direct media, since it gets a card with the text when the link opens a video. */
   const automaticTranslation =
     provider === DataProvider.Twitter &&
     language === undefined &&
     !keepOriginal &&
     !flags.api &&
-    !flags.direct &&
+    (!flags.direct || isSignal) &&
     !flags.gallery;
   const translationLanguage =
     language ?? (automaticTranslation ? AUTO_TRANSLATION_LANGUAGE : undefined);
@@ -430,8 +434,18 @@ export const handleStatus = async (
     overrideMedia = status.media.all[mediaNumber - 1] as APIMedia;
   }
 
+  /* Signal previews pages and images but not videos, so a direct link to a video would show up as
+     bare text. It gets a card of the video the link opens instead. Tapping it still plays the file,
+     since the browser that opens the link gets the redirect below. */
+  const directMedia = status.media?.all?.[(mediaNumber || 1) - 1] ?? status.media?.all?.[0];
+  const showDirectVideoCard =
+    isSignal && !!flags.direct && directMedia !== undefined && isApiVideo(directMedia);
+  if (showDirectVideoCard) {
+    overrideMedia = directMedia;
+  }
+
   /* Catch direct media request (d.fxtwitter.com, or .mp4 / .jpg) */
-  if (flags?.direct && !flags?.textOnly && status.media) {
+  if (flags?.direct && !flags?.textOnly && status.media && !showDirectVideoCard) {
     let redirectUrl: string | null = null;
     const all = status.media.all || [];
     // if (status.media.videos) {
@@ -656,7 +670,8 @@ export const handleStatus = async (
     if (overrideMedia) {
       let instructions: ResponseInstructions;
 
-      switch (overrideMedia.type) {
+      /* A GIF that isn't transcoded is an MP4 with a thumbnail, like any other video */
+      switch (isApiVideo(overrideMedia) ? 'video' : overrideMedia.type) {
         case 'photo':
           /* This status has a photo to render. */
           instructions = renderPhoto(
