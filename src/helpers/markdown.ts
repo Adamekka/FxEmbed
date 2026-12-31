@@ -26,6 +26,16 @@ export const markdownBlockquote = (text: string): string =>
     .map(line => `> ${line}`)
     .join('\n');
 
+/** The text a reader sees of markdown made with these helpers: links as their label, without escapes
+    and formatting. Escapes are matched first, so a character the author wrote is never dropped. */
+export const visibleMarkdown = (markdown: string): string =>
+  markdown
+    .replace(/(?<!\\)\[((?:\\.|[^\]\\])*)\]\([^)]*\)/g, '$1')
+    .replace(
+      /\\([\\*_~`|[\]<>#-])|\*\*?|~~|^(?:> |#{1,3} |-# )+/gm,
+      (_match, escaped: string | undefined) => escaped ?? ''
+    );
+
 const URL_TRAILING_PUNCTUATION = /[.,:;!?'"\]]$/;
 
 /* URLs, @mentions (Bluesky/Instagram handles may contain dots and hyphens), and #hashtags */
@@ -112,6 +122,28 @@ export const formatTextMarkdown = (
   return result + escapeMarkdown(text.slice(lastIndex));
 };
 
+/** Shortens text to `maxLength` characters, dropping a URL, mention or hashtag that would be cut in
+    half: Discord would link what's left of it somewhere else */
+export const truncateBetweenTokens = (text: string, maxLength: number): string => {
+  if (text.length <= maxLength) {
+    return text;
+  }
+  const end = maxLength - '…'.length;
+  for (const match of text.matchAll(TOKEN_REGEX)) {
+    if (match.index >= end) {
+      break;
+    }
+    const token = match[1] ? trimUrl(match[1]) : match[0];
+    /* An ellipsis right behind a URL would become part of its link */
+    const room = match[1] ? end - 1 : end;
+    if (match.index + token.length > room) {
+      /* The space before the token stays, since it can follow a URL */
+      return `${text.slice(0, match.index)}…`;
+    }
+  }
+  return truncateWithEllipsis(text, maxLength);
+};
+
 /**
  * Like formatTextMarkdown, but keeps the rendered markdown within `maxLength` characters.
  * Mention and hashtag links cost ~30 characters each, so when the linked text doesn't fit they
@@ -135,7 +167,7 @@ export const formatTextMarkdownWithin = (
   /* Escapes only ever make the output longer than the source,
      so shrink the source by the overflow until it fits */
   for (let attempt = 0; attempt < 8 && sourceLength > 0; attempt++) {
-    markdown = formatTextMarkdown(truncateWithEllipsis(text, sourceLength), provider, false);
+    markdown = formatTextMarkdown(truncateBetweenTokens(text, sourceLength), provider, false);
     if (markdown.length <= maxLength) {
       return { markdown, truncated: true };
     }

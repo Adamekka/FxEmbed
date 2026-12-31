@@ -3,6 +3,7 @@ import { Strings } from '../strings';
 import { DataProvider, returnError } from './status';
 import { constructTwitterThread } from '@fxembed/atmosphere/providers/twitter/conversation';
 import { twitterBuildHostFromContext } from '../providers/twitter/build-host-adapter';
+import { loadTwitterReplyParent } from '../providers/twitter/reply-parent';
 import { constructBlueskyThread } from '@fxembed/atmosphere/providers/bluesky/conversation';
 import { blueskyBuildHostFromContext } from '../providers/bluesky/build-host-adapter';
 import { Constants } from '../constants';
@@ -11,20 +12,15 @@ import i18next from 'i18next';
 import icu from 'i18next-icu';
 import { escapeRegex, formatReplyingToAuthorLabel, truncateWithEllipsis } from '../helpers/utils';
 import { decodeSnowcode } from '../helpers/snowcode';
-import {
-  applyActivityBudget,
-  previewTimeLeft,
-  waitForPreviewData
-} from '../helpers/previewDeadline';
+import { applyActivityBudget } from '../helpers/previewDeadline';
 import translationResources from '../../i18n/resources';
 import { Experiment, experimentCheck } from '../experiments';
 import { Context } from 'hono';
 import { shouldTranscodeGif } from '../helpers/giftranscode';
 import {
+  hasShownParentTranslation,
   hasShownTranslation,
-  isTranslatableLanguageCode,
   labelLanguage,
-  normalizeLanguage,
   replyOriginalsLabel,
   translatedFromLabel
 } from '../helpers/language';
@@ -45,9 +41,8 @@ import {
   tombstoneMessageForReason
 } from '../helpers/tombstone';
 import type { APIStatusTombstone } from '../realms/api/schemas';
-
-/* The parent sits above the reply, so a long parent would push the reply itself out of view */
-const REPLY_PARENT_MAX_LENGTH = 300;
+import { REPLY_PARENT_MAX_LENGTH } from './activityLimits';
+import { originalAuthorLabel, translatedReply } from './translatedReply';
 
 /* What the linkifiers match in a URL path and in a mention or hashtag name. Shortening the parent
    uses them too, to tell whether it cut one of those links. */
@@ -242,30 +237,20 @@ const getStatusText = (
 
   const original = formatStatus(status.text, status);
   const { translation } = status;
-  // A shared heading names the language without attributing one author's region to both.
-  const baseLanguage = (code: string) => normalizeLanguage(code).split('-')[0];
-  const source = translation && baseLanguage(translation.source_lang);
-  if (
-    status.replying_to &&
-    replyParent &&
-    !isTombstone(replyParent) &&
-    replyParent.translation?.text.trim() &&
-    translation?.text.trim() &&
-    isTranslatableLanguageCode(source) &&
-    source === baseLanguage(replyParent.translation.source_lang)
-  ) {
-    const authorLabel = ({ author }: APIStatus) =>
-      escapeAngleBrackets(author.name.trim() || `@${author.screen_name}`);
+  const reply = translatedReply(status, replyParent);
+  if (reply) {
+    const { parent } = reply;
+    const authorLabel = (post: APIStatus) => escapeAngleBrackets(originalAuthorLabel(post));
     const parentTranslation = formatStatus(
-      fitReplyParentText(replyParent.translation.text),
-      replyParent
+      fitReplyParentText(reply.parentTranslation.text),
+      parent
     );
-    const parentOriginal = formatStatus(fitReplyParentText(replyParent.text), replyParent);
+    const parentOriginal = formatStatus(fitReplyParentText(parent.text), parent);
     text =
-      `<blockquote><b>${replyParentHeader(replyParent)}</b><br>${parentTranslation}</blockquote>` +
-      `${formatStatus(translation.text, status)}<br><br>` +
-      `<blockquote><b>${escapeAngleBrackets(replyOriginalsLabel(source))}</b><br>` +
-      `<b>${authorLabel(replyParent)}</b> ${parentOriginal}<br>` +
+      `<blockquote><b>${replyParentHeader(parent)}</b><br>${parentTranslation}</blockquote>` +
+      `${formatStatus(reply.translation.text, status)}<br><br>` +
+      `<blockquote><b>${escapeAngleBrackets(replyOriginalsLabel(reply.source))}</b><br>` +
+      `<b>${authorLabel(parent)}</b> ${parentOriginal}<br>` +
       `<b>${authorLabel(status)}</b> ${original}</blockquote>`;
   } else if (translation) {
     console.log('translation', JSON.stringify(translation));
@@ -533,30 +518,7 @@ export const handleActivity = async (
       c,
       automaticTranslation ? 'automatic' : 'requested'
     );
-    const loadParent = async (id: string) => {
-      try {
-        /* Bound the whole lookup, including X retries and any translation. If it runs
-           out of time, the existing author link still gives the reply context. */
-        const parentThread = await waitForPreviewData(
-          'Reply parent lookup',
-          previewTimeLeft(c, 'parent'),
-          () =>
-            constructTwitterThread(
-              id,
-              false,
-              /* Nobody asked for the parent itself, so it stays out of request analytics */
-              { ...host, analyticsEngine: undefined, omitQuotes: true },
-              language ?? undefined,
-              false
-            )
-        );
-        return (parentThread?.status as APIStatus | APIStatusTombstone | null) ?? null;
-      } catch (error) {
-        /* The parent only adds context, so the reply still embeds without it */
-        console.error('Reply parent lookup failed', error);
-        return null;
-      }
-    };
+    const loadParent = (id: string) => loadTwitterReplyParent(c, host, id, language ?? undefined);
 
     // Both X and a relay can identify the parent. Fetch each ID once and use only
     // the one on the final reply. The parent lookup has no callback of its own.
@@ -621,12 +583,7 @@ export const handleActivity = async (
     lng: labelLanguage({
       target: language ?? undefined,
       automatic: automaticTranslation,
-      translated:
-        hasShownTranslation(thread.status) ||
-        /* Only the parent's own translation is shown; its quote isn't */
-        (replyParent !== null &&
-          !isTombstone(replyParent) &&
-          replyParent.translation !== undefined),
+      translated: hasShownTranslation(thread.status) || hasShownParentTranslation(replyParent),
       postLanguage: thread.status.lang
     }),
     resources: translationResources,

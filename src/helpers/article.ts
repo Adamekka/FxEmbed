@@ -1,6 +1,11 @@
 import { Constants } from '../constants';
 import { sanitizeText, truncateWithEllipsis, wrapForeignLinks } from './utils';
-import { escapeMarkdown, escapeMarkdownUrl, markdownBlockquote } from './markdown';
+import {
+  escapeMarkdown,
+  escapeMarkdownUrl,
+  markdownBlockquote,
+  truncateBetweenTokens
+} from './markdown';
 
 const DISCORD_ARTICLE_MAX_LENGTH = 10000;
 
@@ -684,14 +689,19 @@ const applyInlineMarkdown = (
 const markdownLinks = (block: TwitterArticleContentBlock, linkEntities: boolean): InlineLink[] =>
   collectInlineLinks(block).filter(link => linkEntities || link.kind === 'url');
 
-/** Cuts a text block down to `length` characters, dropping styles and links past the cut */
+/** Cuts a text block down to `length` characters, dropping styles past the cut and links that don't
+    end before it */
 const truncateBlock = (
   block: TwitterArticleContentBlock,
   length: number,
   linkEntities: boolean
 ): { text: string; styleRanges: StyleRange[]; links: InlineLink[] } => {
-  const text = truncateWithEllipsis(block.text, length);
-  const cut = Math.min(length, block.text.length);
+  const cutLink =
+    length < block.text.length
+      ? collectInlineLinks(block).find(link => link.fromIndex < length && link.toIndex >= length)
+      : undefined;
+  const text = truncateBetweenTokens(block.text, cutLink?.fromIndex ?? length);
+  const cut = text.length;
   return {
     text,
     styleRanges: block.inlineStyleRanges

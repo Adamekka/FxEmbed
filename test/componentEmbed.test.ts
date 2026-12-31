@@ -16,7 +16,9 @@ import {
 import {
   escapeMarkdown,
   formatTextMarkdown,
-  formatTextMarkdownWithin
+  formatTextMarkdownWithin,
+  truncateBetweenTokens,
+  visibleMarkdown
 } from '../src/helpers/markdown';
 import { bestArticleVideoMp4, renderArticleToMarkdown } from '../src/helpers/article';
 import { DataProvider } from '../src/enum';
@@ -120,14 +122,24 @@ const photo = (n: number, altText?: string) => ({
   ...(altText ? { altText } : {})
 });
 
-const build = (status: APIStatus, flags = {}, mediaNumber?: number) =>
+const build = (
+  status: APIStatus,
+  flags = {},
+  mediaNumber?: number,
+  replyParent: Parameters<typeof buildComponentEmbed>[0]['replyParent'] = null
+) =>
   buildComponentEmbed({
     context: context(),
     status,
     publicUrl: status.url,
     flags,
-    mediaNumber
+    mediaNumber,
+    replyParent
   });
+
+/** What Discord counts: the escaped JSON inside the script tag, as UTF-8 */
+const payloadBytes = (payload: ComponentEmbedPayload): number =>
+  new TextEncoder().encode(renderComponentEmbed(payload).match(COMPONENT_EMBED_REGEX)?.[1]).length;
 
 const block = (
   key: string,
@@ -210,6 +222,38 @@ describe('markdown helpers', () => {
     expect(markdown.length).toBeLessThanOrEqual(1000);
     expect(markdown.endsWith('…')).toBe(true);
   });
+
+  test('visible text leaves out link targets and escapes', () => {
+    const text = 'hi @some_user [a](b) \\ *not bold* #tag_1\n# no heading';
+    expect(visibleMarkdown(formatTextMarkdown(text, DataProvider.Twitter))).toEqual(text);
+    expect(
+      visibleMarkdown('### **Bold** *it* ~~no~~\n> **[a](https://b.c)** 2 > 1\n-# end')
+    ).toEqual('Bold it no\na 2 > 1\nend');
+  });
+
+  test.each([
+    /* An ellipsis right behind a URL would become part of its link */
+    ['https://www.google.com/maps/@50.0755,14.4378,15z', ' …'],
+    ['@some-one.bsky.social', '…'],
+    ['#hashtag', '…']
+  ])('shortening keeps %s whole or drops it', (link, ending) => {
+    const text = `see ${link} now`;
+    const linkEnd = 'see '.length + link.length;
+    const shortest = linkEnd + ending.length;
+    for (let length = 'see '.length + 2; length < shortest; length++) {
+      expect(truncateBetweenTokens(text, length)).toEqual('see …');
+    }
+    expect(truncateBetweenTokens(text, shortest)).toEqual(`see ${link}${ending}`);
+    expect(truncateBetweenTokens(`see ${link}`, linkEnd)).toEqual(`see ${link}`);
+  });
+
+  test.each(['https://example.org/other', '@some_one', '#hashtag'])(
+    'dropping %s leaves a space between the URL before it and the ellipsis',
+    link => {
+      const url = 'https://example.com/news';
+      expect(truncateBetweenTokens(`${url} ${link} now`, url.length + 5)).toEqual(`${url} …`);
+    }
+  );
 });
 
 describe('article markdown', () => {
@@ -284,6 +328,24 @@ describe('article markdown', () => {
       { maxLength: 4000, mediaEntities: [] }
     );
     expect(markdown).toEqual('a **bold**  *words* b');
+  });
+
+  test('drops a link at the cut instead of shortening its label', () => {
+    const intro = 'word '.repeat(60);
+    const render = (maxLength: number) =>
+      renderArticleToMarkdown(
+        {
+          blocks: [
+            block('a', 'unstyled', `${intro}read this long label here ${intro}`, {
+              data: { urls: [{ fromIndex: 305, toIndex: 320, text: 'https://example.com' }] }
+            })
+          ],
+          entityMap: []
+        } as unknown as TwitterArticleContentState,
+        { maxLength, mediaEntities: [] }
+      ).markdown;
+    expect(render(315)).toEqual(`${intro}read…`);
+    expect(render(400)).toContain('[this long label](https://example.com)');
   });
 
   test('truncates long articles within the limit', () => {
@@ -410,13 +472,208 @@ describe('component embed builder', () => {
     expect(label({ isXDomain: true })).toEqual('View on X');
   });
 
-  test('keeps total text within Discord limits for very long posts', () => {
-    const longText = 'word '.repeat(3000);
-    const status = makeStatus({ text: longText });
-    const payload = build(status);
-    const total = textContent(payload).reduce((sum, content) => sum + content.length, 0);
-    expect(total).toBeLessThanOrEqual(2100);
+  test.each([
+    ['English', 'word '.repeat(3000)],
+    ['Japanese', '日本語の長い投稿です。'.repeat(500)],
+    ['escaped characters', 'some_words & "quotes" '.repeat(500)]
+  ])('fills the payload without exceeding its size for a very long post in %s', (_, text) => {
+    const payload = build(makeStatus({ text }));
+    expect(payloadBytes(payload)).toBeLessThanOrEqual(3000);
+    expect(payloadBytes(payload)).toBeGreaterThan(2900);
     expect(textContent(payload).some(content => content.endsWith('…'))).toBe(true);
+  });
+
+  test('shows a long post whole and gives the quote the rest', () => {
+    const text = 'Main post line.\n\n'.repeat(80).trim();
+    const quote = makeStatus({ id: '2', text: 'quoted '.repeat(500) });
+    const payload = build(makeStatus({ text, quote }));
+    const texts = textContent(payload);
+    expect(texts).toContain(text);
+    expect(texts.find(content => content.startsWith('> '))?.length).toBeGreaterThan(700);
+    expect(payloadBytes(payload)).toBeLessThanOrEqual(3000);
+  });
+
+  test('cuts the quote before the post', () => {
+    const quote = makeStatus({ id: '2', text: 'quoted '.repeat(500) });
+    const payload = build(makeStatus({ text: 'word '.repeat(3000), quote }));
+    const texts = textContent(payload);
+    expect(texts[1].length).toBeGreaterThan(1800);
+    expect(texts[2]).toMatch(/quoted.*…$/s);
+    expect(payloadBytes(payload)).toBeLessThanOrEqual(3000);
+  });
+
+  test('leaves out alt text only when the post needs the room', () => {
+    const media = { all: [photo(1, 'described '.repeat(100))] };
+    const described = (text: string) =>
+      galleries(build(makeStatus({ text, media })))[0].items[0].description;
+    expect(described('short')).toMatch(/^described/);
+    expect(described('word '.repeat(450))).toBeUndefined();
+  });
+
+  test('a link at the cut is dropped instead of pointing somewhere else', () => {
+    const url = `https://example.com/${'a'.repeat(3000)}`;
+    const body = textContent(build(makeStatus({ text: `${'word '.repeat(300)}${url}` })))[1];
+    expect(body).toMatch(/word …$/);
+  });
+
+  test('refuses to build an embed that shows less than the activity embed', () => {
+    const media = (count: number) => ({
+      all: Array.from({ length: count }, (_, i) => ({
+        ...photo(i),
+        url: `https://cdn.example/${i}?signature=${'s'.repeat(300)}`
+      }))
+    });
+    const text = 'word '.repeat(500);
+    expect(() => build(makeStatus({ media: media(10) }))).toThrow(/too little room/);
+    expect(() => build(makeStatus({ text, media: media(5) }))).toThrow(/too little room/);
+    expect(() => build(makeStatus({ text, media: media(3) }))).not.toThrow();
+
+    const link = `https://example.com/${'a'.repeat(3000)}`;
+    expect(() => build(makeStatus({ text: `Intro ${link} ${text}` }))).toThrow(/too little room/);
+    /* Every `_` takes three bytes in the payload but shows as one */
+    expect(() => build(makeStatus({ text: '_'.repeat(3000) }))).toThrow(/too little room/);
+  });
+
+  test('refuses to leave out media whose URL is too long', () => {
+    const media = (length: number) => ({
+      all: [{ ...photo(1), url: 'https://cdn.example/'.padEnd(length, 'v') }]
+    });
+    expect(galleries(build(makeStatus({ media: media(2048) })))).toHaveLength(1);
+    expect(() => build(makeStatus({ media: media(2049) }))).toThrow(/Media URL is too long/);
+  });
+
+  test('a quote counts towards the text a crowded post has to show', () => {
+    const japanese = '日本語の長い投稿です。'.repeat(100);
+    const payload = build(
+      makeStatus({
+        text: japanese,
+        quote: makeStatus({ id: '2', text: japanese }),
+        media: {
+          all: [photo(1), photo(2)].map(item => ({
+            ...item,
+            url: `${item.url}?${'s'.repeat(400)}`
+          }))
+        }
+      })
+    );
+    /* Fewer characters than would reach the activity embed's 1,000 bytes without the quote */
+    expect(textContent(payload)[1].length).toBeLessThan(334);
+    expect(payloadBytes(payload)).toBeLessThanOrEqual(3000);
+  });
+
+  test('leaves out alt text that would push a quote below what the activity embed shows', () => {
+    const payload = build(
+      makeStatus({
+        text: 'So true!',
+        media: { all: [photo(1, '写真の詳しい説明。'.repeat(70))] },
+        quote: makeStatus({ id: '2', text: 'quoted '.repeat(250) })
+      })
+    );
+    expect(galleries(payload)[0].items[0].description).toBeUndefined();
+    expect(textContent(payload).find(content => content.startsWith('> '))).toContain(
+      'quoted '.repeat(240)
+    );
+  });
+
+  test('keeps alt text that fits beside a long post, before growing the quote', () => {
+    const payload = build(
+      makeStatus({
+        text: 'word '.repeat(300),
+        media: { all: [photo(1, 'described '.repeat(40))] },
+        quote: makeStatus({ id: '2', text: 'quoted '.repeat(500) })
+      })
+    );
+    expect(galleries(payload)[0].items[0].description).toMatch(/^described/);
+    expect(textContent(payload)).toContain('word '.repeat(300));
+    expect(payloadBytes(payload)).toBeGreaterThan(2900);
+  });
+
+  test('shows the post a reply answers in place of its author link', () => {
+    const reply = makeStatus({
+      replying_to: { screen_name: 'other', status: '0', url: 'https://x.com/other/status/0' }
+    });
+    const parent = makeStatus({
+      id: '0',
+      url: 'https://x.com/other/status/0',
+      text: 'parent '.repeat(200),
+      author: { name: 'Other', screen_name: 'other', url: 'https://x.com/other' }
+    });
+    const texts = textContent(build(reply, {}, undefined, parent));
+    expect(texts[0]).not.toContain('Replying to');
+    expect(texts[1]).toMatch(
+      /^> \*\*↩ \[Other \(@other\)\]\(https:\/\/x\.com\/other\/status\/0\)\*\*\n> parent/
+    );
+    expect(texts[1].length).toBeLessThan(400);
+    expect(texts[2]).toEqual('hello world');
+
+    /* The parent's limit applies to its text, not to the links and escapes added to it */
+    const link = 'https://example.com/some_page';
+    const full = `@some_one ${'word '.repeat(60)}`.slice(0, 299 - link.length) + ` ${link}`;
+    expect(full).toHaveLength(300);
+    expect(textContent(build(reply, {}, undefined, { ...parent, text: full }))[1]).toMatch(
+      new RegExp(`\\[@some\\\\_one\\]\\(https://x\\.com/some_one\\).*${link}$`)
+    );
+
+    const deleted = { type: 'tombstone', reason: 'deleted', message: '' } as never;
+    expect(textContent(build(reply, {}, undefined, deleted))[1]).toMatch(
+      /^> \*\*↩ \[Replying to @other\]\(.*\)\*\*\n> \*.+\*$/
+    );
+  });
+
+  test('a reply translated together with the post it answers shows both originals below', () => {
+    const translation = (text: string, source_lang: string) => ({
+      text,
+      source_lang,
+      source_lang_en: '',
+      target_lang: 'en'
+    });
+    const reply = makeStatus({
+      text: 'Respuesta *original*',
+      translation: translation('Translated reply', 'es'),
+      replying_to: { screen_name: 'other', status: '0', url: 'https://x.com/other/status/0' }
+    });
+    const parent = (source_lang: string) =>
+      makeStatus({
+        id: '0',
+        url: 'https://x.com/other/status/0',
+        text: 'Pregunta original',
+        translation: translation('Translated question', source_lang),
+        author: { name: 'Other', screen_name: 'other', url: 'https://x.com/other' }
+      });
+    expect(textContent(build(reply, {}, undefined, parent('es-MX'))).slice(1, 3)).toEqual([
+      '> **↩ [Other (@other)](https://x.com/other/status/0)**\n> Translated question',
+      'Translated reply\n\n> **Spanish originals**\n' +
+        '> **Other** Pregunta original\n> **Some One** Respuesta \\*original\\*'
+    ]);
+    /* The parent's original makes room for the reply's own */
+    const long = makeStatus({
+      ...reply,
+      text: '返信の原文です。'.repeat(56),
+      translation: translation('word '.repeat(180), 'ja')
+    });
+    const longParent = {
+      ...parent('ja'),
+      text: '質問の原文です。'.repeat(37),
+      translation: translation('question '.repeat(30), 'ja')
+    };
+    const payload = build(long, {}, undefined, longParent as APIStatus);
+    const [, parentTranslation, body] = textContent(payload);
+    expect(parentTranslation).toContain('question '.repeat(30).trim());
+    expect(body).toContain('word '.repeat(180).trim());
+    expect(body).toContain('**Japanese originals**');
+    expect(body).toMatch(/\*\*Other\*\* 質問.*…\n> \*\*Some One\*\* 返信/);
+    expect(payloadBytes(payload)).toBeLessThanOrEqual(3000);
+
+    /* Without room for the originals, each translation keeps its label */
+    const longer = { ...long, translation: translation('word '.repeat(600), 'ja') } as APIStatus;
+    const labeled = textContent(build(longer, {}, undefined, longParent as APIStatus));
+    expect(labeled[1]).toContain('Translated from Japanese');
+    expect(labeled[2]).toContain('Translated from Japanese');
+
+    /* Another language needs its own heading */
+    const separate = textContent(build(reply, {}, undefined, parent('pt')));
+    expect(separate[1]).toContain('Pregunta original');
+    expect(separate[2]).toContain('Translated from Spanish');
   });
 
   test('author avatar is the header accessory when the post has no media', () => {
@@ -502,6 +759,61 @@ describe('component embed builder', () => {
       '> **[Quoting Quoted (@quoted)](https://x.com/quoted/status/2)**\n> quoted text'
     );
     expect(galleries(payload)[0].items).toEqual([{ media: { url: photo(9).url } }]);
+  });
+
+  test('refuses to leave out an article video that has no MP4', () => {
+    const video = {
+      ...articleMedia('video'),
+      media_info: {
+        __typename: 'ApiVideo',
+        variants: [
+          { content_type: 'application/x-mpegURL', url: 'https://video.twimg.com/pl/a.m3u8' }
+        ]
+      }
+    };
+    const article = { title: 'Title', media_entities: [], content: { blocks: [], entityMap: [] } };
+    expect(() => build(makeStatus({ article: { ...article, cover_media: video } }))).toThrow(
+      /no MP4/
+    );
+  });
+
+  test('an article cover counts towards the ten items Discord allows in all galleries', () => {
+    const cover = articleMedia('cover');
+    const inline = Array.from({ length: 12 }, (_, i) => articleMedia(`inline${i}`));
+    const payload = build(
+      makeStatus({
+        article: {
+          title: 'Title',
+          cover_media: cover,
+          media_entities: inline,
+          content: {
+            blocks: inline.map((_, i) =>
+              block(`b${i}`, 'atomic', ' ', { entityRanges: [{ key: i, offset: 0, length: 1 }] })
+            ),
+            entityMap: inline.map((media, i) => ({
+              key: String(i),
+              value: { type: 'MEDIA', data: { mediaItems: [{ mediaId: media.media_id }] } }
+            }))
+          }
+        }
+      })
+    );
+    expect(galleries(payload).map(({ items }) => items.length)).toEqual([1, 9]);
+  });
+
+  test('an article without a cover still embeds', () => {
+    const payload = build(
+      makeStatus({
+        article: {
+          title: 'Title',
+          cover_media: {},
+          media_entities: [],
+          content: { blocks: [block('a', 'unstyled', 'Intro paragraph')], entityMap: [] }
+        }
+      })
+    );
+    expect(textContent(payload)).toContain('Intro paragraph');
+    expect(galleries(payload)).toEqual([]);
   });
 
   test('articles get a title, cover image, and markdown body', () => {

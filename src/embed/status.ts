@@ -19,19 +19,21 @@ import { renderVideo } from '../render/video';
 import { renderInstantView } from '../render/instantview';
 import { constructTwitterThread } from '@fxembed/atmosphere/providers/twitter/conversation';
 import { twitterBuildHostFromContext } from '../providers/twitter/build-host-adapter';
+import { loadTwitterReplyParent } from '../providers/twitter/reply-parent';
 import { Experiment, experimentCheck } from '../experiments';
 import translationResources from '../../i18n/resources';
 import { constructBlueskyThread } from '@fxembed/atmosphere/providers/bluesky/conversation';
 import { blueskyBuildHostFromContext } from '../providers/bluesky/build-host-adapter';
 import { DataProvider } from '../enum';
 import { encodeSnowcode } from '../helpers/snowcode';
-import { activityBudget } from '../helpers/previewDeadline';
+import { activityBudget, previewTimeLeft, waitForPreviewData } from '../helpers/previewDeadline';
 import { getBranding } from '../helpers/branding';
 import { isApiVideo } from '../helpers/syndicationFeeds';
 import type { APIStatusTombstone, APITwitterStatus } from '../realms/api/schemas';
 import type { APIStatus, SocialThread } from '../types/apiStatus';
 import { shouldTranscodeGif } from '../helpers/giftranscode';
 import {
+  hasShownParentTranslation,
   hasShownTranslation,
   labelLanguage,
   languageMatchesTarget,
@@ -44,7 +46,9 @@ import { constructTikTokVideo } from '@fxembed/atmosphere/providers/tiktok/conve
 import { constructInstagramPost } from '@fxembed/atmosphere/providers/instagram/post';
 import { InputFlags } from '../types/types';
 import { formatRuntime } from '../helpers/runtime';
+import { exceedsActivityEmbed } from './activityLimits';
 import {
+  allowsComponentEmbed,
   buildComponentEmbed,
   getShouldUseComponentEmbed,
   keepsClassicPlayerEmbed,
@@ -165,26 +169,24 @@ export const handleStatus = async (
   const translationLanguage =
     language ?? (automaticTranslation ? AUTO_TRANSLATION_LANGUAGE : undefined);
 
-  /* Whether the post or its quote should carry a translation into `translationLanguage`. Only X
-     and Bluesky translate; only Bluesky's translators detect a missing language. */
-  const wantsTranslation = (post: APIStatus | APITwitterStatus): boolean => {
-    const translates = (p: APIStatus | APITwitterStatus) =>
-      translationLanguage !== undefined &&
-      (p.provider === DataProvider.Twitter || p.provider === DataProvider.Bluesky) &&
-      shouldTranslatePost({
-        sourceLanguage: p.lang ?? null,
-        text: p.text,
-        targetLanguage: translationLanguage,
-        detectsLanguage: p.provider === DataProvider.Bluesky
-      });
-    return (
-      translates(post) ||
-      (post.quote !== undefined &&
-        post.quote !== null &&
-        !isTombstone(post.quote) &&
-        translates(post.quote))
-    );
-  };
+  /* Whether a post should carry a translation into `translationLanguage`. Only X and Bluesky
+     translate; only Bluesky's translators detect a missing language. */
+  const translates = (post: APIStatus | APITwitterStatus): boolean =>
+    translationLanguage !== undefined &&
+    (post.provider === DataProvider.Twitter || post.provider === DataProvider.Bluesky) &&
+    shouldTranslatePost({
+      sourceLanguage: post.lang ?? null,
+      text: post.text,
+      targetLanguage: translationLanguage,
+      detectsLanguage: post.provider === DataProvider.Bluesky
+    });
+  /* Whether the post or its quote should carry one */
+  const wantsTranslation = (post: APIStatus | APITwitterStatus): boolean =>
+    translates(post) ||
+    (post.quote !== undefined &&
+      post.quote !== null &&
+      !isTombstone(post.quote) &&
+      translates(post.quote));
 
   const isTelegram = (userAgent || '').indexOf('TelegramBot') > -1;
   const isDiscord = (userAgent || '').indexOf('Discordbot') > -1;
@@ -215,8 +217,8 @@ export const handleStatus = async (
     useActivity = true;
   }
 
-  /* Component embeds replace the activity embed. When every post gets one, we know that before
-     fetching; otherwise it depends on the post, so fetch with the translation in case it's needed. */
+  /* When every post gets a component embed, it replaces the activity embed. Otherwise only long
+     posts get one, which takes the fetched post to tell. */
   const shouldUseComponentEmbed = getShouldUseComponentEmbed(userAgent || '', flags);
   if (shouldUseComponentEmbed) {
     useActivity = false;
@@ -235,7 +237,10 @@ export const handleStatus = async (
       fetchLanguage,
       flags?.api ?? false
     );
-  const fetchBlueskyThread = async (fetchLanguage: string | undefined) =>
+  const fetchBlueskyThread = async (
+    fetchLanguage: string | undefined,
+    replyParentOut?: Parameters<typeof constructBlueskyThread>[7]
+  ) =>
     (await constructBlueskyThread(
       statusId,
       authorHandle ?? '',
@@ -243,7 +248,8 @@ export const handleStatus = async (
       blueskyBuildHostFromContext(c),
       fetchLanguage,
       undefined,
-      blueskyActivityPdsOut
+      blueskyActivityPdsOut,
+      replyParentOut
     )) as SocialThread;
 
   if (provider === DataProvider.Twitter) {
@@ -351,35 +357,92 @@ export const handleStatus = async (
     (status.media?.external?.url || status.media?.broadcast?.stream?.url)
   ) {
     useActivity = false;
-    /* The translation was left to the activity embed, which this post doesn't get */
-    if (deferTranslation && wantsTranslation(status)) {
-      const translatedThread =
-        provider === DataProvider.Twitter
-          ? await fetchTwitterThread(translationLanguage)
-          : provider === DataProvider.Bluesky
-            ? await fetchBlueskyThread(translationLanguage)
-            : null;
-      const translatedStatus = translatedThread?.status;
-      /* Only the translations are taken: the first answer stays, since a second one can differ
-         (a relay that recovered a hidden quote may not answer again) */
-      if (
-        translatedStatus != null &&
-        !isTombstone(translatedStatus) &&
-        translatedStatus.id === status.id
-      ) {
-        status.translation = translatedStatus.translation;
-        const { quote } = status;
-        const translatedQuote = translatedStatus.quote;
-        if (
-          quote &&
-          !isTombstone(quote) &&
-          translatedQuote &&
-          !isTombstone(translatedQuote) &&
-          translatedQuote.id === quote.id
-        ) {
-          quote.translation = translatedQuote.translation;
-        }
+  }
+
+  /* Discord cuts long posts in the activity embed, and a component embed holds about three times
+     as much. The page still offers both, since Discord shows the activity embed when it can't show
+     the component one. */
+  const outgrowsActivityEmbed = (
+    willTranslate: (post: APIStatus) => boolean,
+    parent: APIStatus | APIStatusTombstone | null | 'notLoaded'
+  ): boolean => {
+    try {
+      return exceedsActivityEmbed(status as APIStatus, willTranslate, parent);
+    } catch (error) {
+      /* X can send an article without its content, and the page's other embeds still work then */
+      console.error('Checking the length of the post failed', error);
+      return false;
+    }
+  };
+  let addsComponentEmbed =
+    useActivity &&
+    allowsComponentEmbed(userAgent || '', flags) &&
+    outgrowsActivityEmbed(translates, 'notLoaded');
+
+  /* The post a reply answers. Only loaded for an embed built here; the activity embed loads its own. */
+  let replyParent: APIStatus | APIStatusTombstone | null = null;
+
+  /* The translation was left to the activity embed, which this post doesn't get or outgrows */
+  if (deferTranslation && (!useActivity || addsComponentEmbed)) {
+    const lookupStart = Date.now();
+    const parentId = addsComponentEmbed ? status.replying_to?.status : undefined;
+    const needsTranslation = wantsTranslation(status);
+    const blueskyParentOut: { status: APIBlueskyStatus | APIStatusTombstone | null } = {
+      status: null
+    };
+    const fetchTranslatedThread = async () => {
+      try {
+        return await waitForPreviewData('Translation lookup', previewTimeLeft(c, 'parent'), () =>
+          provider === DataProvider.Twitter
+            ? fetchTwitterThread(translationLanguage)
+            : fetchBlueskyThread(translationLanguage, blueskyParentOut)
+        );
+      } catch (error) {
+        /* The post itself is already loaded, so it still embeds in its original language */
+        console.error('Translation lookup failed', error);
+        return null;
       }
+    };
+    const [translatedThread, twitterParent] = await Promise.all([
+      needsTranslation || (provider === DataProvider.Bluesky && parentId !== undefined)
+        ? fetchTranslatedThread()
+        : null,
+      provider === DataProvider.Twitter && parentId !== undefined
+        ? loadTwitterReplyParent(
+            c,
+            await twitterBuildHostFromContext(c, translationSource),
+            parentId,
+            translationLanguage
+          )
+        : null
+    ]);
+    replyParent =
+      twitterParent ?? (blueskyParentOut.status as APIStatus | APIStatusTombstone | null);
+    const translatedStatus = translatedThread?.status;
+    /* Only the translations are taken: the first answer stays, since a second one can differ
+       (a relay that recovered a hidden quote may not answer again) */
+    if (
+      translatedStatus != null &&
+      !isTombstone(translatedStatus) &&
+      translatedStatus.id === status.id
+    ) {
+      status.translation = translatedStatus.translation;
+      const { quote } = status;
+      const translatedQuote = translatedStatus.quote;
+      if (
+        quote &&
+        !isTombstone(quote) &&
+        translatedQuote &&
+        !isTombstone(translatedQuote) &&
+        translatedQuote.id === quote.id
+      ) {
+        quote.translation = translatedQuote.translation;
+      }
+    }
+    /* Now that the parent and translations are loaded, the post may turn out to fit after all. The
+       activity embed looks them up again, so leave it the post only if there's time for that. */
+    if (addsComponentEmbed && Date.now() - lookupStart < previewTimeLeft(c, 'parent')) {
+      addsComponentEmbed = outgrowsActivityEmbed(() => false, replyParent);
     }
   }
 
@@ -419,7 +482,7 @@ export const handleStatus = async (
   const displayLanguage = labelLanguage({
     target: translationLanguage,
     automatic: automaticTranslation,
-    translated: hasShownTranslation(status),
+    translated: hasShownTranslation(status) || hasShownParentTranslation(replyParent),
     postLanguage: status.lang
   });
 
@@ -562,7 +625,10 @@ export const handleStatus = async (
     status.url || `${Constants.INSTAGRAM_ROOT}/p/${encodeURIComponent(status.id)}/`;
 
   let componentEmbed: string | null = null;
-  if (shouldUseComponentEmbed && !keepsClassicPlayerEmbed(status as APIStatus)) {
+  if (
+    (shouldUseComponentEmbed || addsComponentEmbed) &&
+    !keepsClassicPlayerEmbed(status as APIStatus)
+  ) {
     const publicStatusUrls: Partial<Record<DataProvider, string>> = {
       [DataProvider.Twitter]: twitterPublicStatusUrl,
       [DataProvider.Bluesky]: bskyPublicStatusUrl,
@@ -575,11 +641,10 @@ export const handleStatus = async (
           status: status as APIStatus,
           publicUrl: publicStatusUrls[status.provider] ?? status.url,
           flags,
-          mediaNumber
+          mediaNumber,
+          replyParent
         })
       );
-      /* The component embed takes the place of the activity embed */
-      useActivity = false;
     } catch (e) {
       console.log('Error building component embed', e, (e as Error)?.stack);
     }

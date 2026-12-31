@@ -82,6 +82,12 @@ export const hasShownTranslation = (status: {
   status.translation !== undefined ||
   (status.quote?.type !== 'tombstone' && status.quote?.translation !== undefined);
 
+/** Whether a reply's embed shows a translation of the post it answers. Only the parent's own
+    translation is shown; its quote isn't. */
+export const hasShownParentTranslation = (
+  parent: { type?: string; translation?: unknown } | null
+): boolean => parent !== null && parent.type !== 'tombstone' && parent.translation !== undefined;
+
 /**
  * The language embed labels use: the translation target when the link asked for it or when a
  * translation is shown, else the post's own language.
